@@ -17,86 +17,28 @@ import { useToastState } from '../../hooks/useToast';
 import { schoolService } from '../../services/schoolService';
 import { studentsService } from '../../services/studentsService';
 import type { StudentDto } from '../../types/domain';
+import { StudentAdmissionModal } from './StudentAdmissionModal';
 
-const studentSchema = z
+const portalLoginSchema = z
   .object({
-    admissionNo: z.string().trim().min(2, 'Admission number is required'),
-    firstName: z.string().trim().min(1, 'First name is required'),
-    lastName: z.string().trim().min(1, 'Last name is required'),
-    gender: z.enum(['Male', 'Female', 'Other'], {
-      message: 'Select a valid gender',
-    }),
-    dateOfBirth: z.string().min(1, 'Date of birth is required'),
-    className: z.string().trim().min(1, 'Class is required'),
-    sectionName: z.string().trim().min(1, 'Section is required'),
-    rollNo: z.string().trim().min(1, 'Roll number is required'),
-    guardianName: z.string().trim().min(2, 'Guardian name is required'),
-    guardianPhone: z.string().trim().min(7, 'Valid phone number is required'),
-    issueStudentLogin: z.boolean(),
-    studentUsername: z.string().optional(),
-    studentEmail: z.string().optional(),
-    studentPassword: z.string().optional(),
-    issueParentLogin: z.boolean(),
-    parentUsername: z.string().optional(),
-    parentEmail: z.string().optional(),
-    parentPassword: z.string().optional(),
+    role: z.enum(['student', 'parent']),
+    fullName: z.string().trim().min(2, 'Full name is required'),
+    username: z.string().trim().min(3, 'Username must be at least 3 characters'),
+    email: z.string().trim().email('Valid email is required'),
+    password: z.string().optional(),
+    hasExistingStudentLogin: z.boolean().optional(),
   })
   .superRefine((data, ctx) => {
-    if (data.issueStudentLogin) {
-      if (!data.studentUsername || data.studentUsername.trim().length < 3) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['studentUsername'],
-          message: 'Student username must be at least 3 characters',
-        });
-      }
-      if (!data.studentEmail || !data.studentEmail.includes('@')) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['studentEmail'],
-          message: 'Valid student email is required',
-        });
-      }
-      if (!data.studentPassword || data.studentPassword.length < 8) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['studentPassword'],
-          message: 'Student password must be at least 8 characters',
-        });
-      }
-    }
-    if (data.issueParentLogin) {
-      if (!data.parentUsername || data.parentUsername.trim().length < 3) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['parentUsername'],
-          message: 'Parent username must be at least 3 characters',
-        });
-      }
-      if (!data.parentEmail || !data.parentEmail.includes('@')) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['parentEmail'],
-          message: 'Valid parent email is required',
-        });
-      }
-      if (!data.parentPassword || data.parentPassword.length < 8) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['parentPassword'],
-          message: 'Parent password must be at least 8 characters',
-        });
-      }
+    const needsPassword =
+      data.role === 'parent' || !data.hasExistingStudentLogin || Boolean(data.password && data.password.length > 0);
+    if (needsPassword && (!data.password || data.password.length < 8)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['password'],
+        message: 'Password must be at least 8 characters',
+      });
     }
   });
-
-const portalLoginSchema = z.object({
-  role: z.enum(['student', 'parent']),
-  fullName: z.string().trim().min(2, 'Full name is required'),
-  username: z.string().trim().min(3, 'Username must be at least 3 characters'),
-  email: z.string().trim().email('Valid email is required'),
-  password: z.string().min(8, 'Password must be at least 8 characters'),
-});
 
 const editStudentSchema = z.object({
   admissionNo: z.string().trim().min(2, 'Admission number is required'),
@@ -112,7 +54,6 @@ const editStudentSchema = z.object({
   status: z.enum(['Active', 'Transferred', 'Graduated', 'Archived']),
 });
 
-type StudentFormValues = z.infer<typeof studentSchema>;
 type EditStudentValues = z.infer<typeof editStudentSchema>;
 type PortalLoginValues = z.infer<typeof portalLoginSchema>;
 
@@ -139,21 +80,6 @@ export function StudentsModulePage() {
   const [deleting, setDeleting] = useState(false);
   const [credentialTarget, setCredentialTarget] = useState<StudentDto | null>(null);
 
-  const {
-    register,
-    handleSubmit,
-    reset,
-    watch,
-    setValue,
-    formState: { errors, isSubmitting },
-  } = useForm<StudentFormValues>({
-    resolver: zodResolver(studentSchema),
-    defaultValues: {
-      issueStudentLogin: true,
-      issueParentLogin: true,
-    },
-  });
-
   const editForm = useForm<EditStudentValues>({
     resolver: zodResolver(editStudentSchema),
   });
@@ -163,8 +89,7 @@ export function StudentsModulePage() {
     defaultValues: { role: 'student' },
   });
 
-  const issueStudentLogin = watch('issueStudentLogin');
-  const issueParentLogin = watch('issueParentLogin');
+  const selectedCredentialRole = portalForm.watch('role');
 
   const loadStudents = useCallback(async () => {
     setLoading(true);
@@ -191,59 +116,16 @@ export function StudentsModulePage() {
     void loadStudents();
   }, [loadStudents]);
 
-  const onCreateStudent = async (values: StudentFormValues) => {
-    try {
-      await studentsService.createStudent({
-        admissionNo: values.admissionNo,
-        firstName: values.firstName,
-        lastName: values.lastName,
-        gender: values.gender,
-        dateOfBirth: values.dateOfBirth,
-        className: values.className,
-        sectionName: values.sectionName,
-        rollNo: values.rollNo,
-        guardianName: values.guardianName,
-        guardianPhone: values.guardianPhone,
-        studentPortalLogin: values.issueStudentLogin
-          ? {
-              username: values.studentUsername!.trim(),
-              email: values.studentEmail!.trim(),
-              password: values.studentPassword!,
-            }
-          : undefined,
-        parentPortalLogin: values.issueParentLogin
-          ? {
-              username: values.parentUsername!.trim(),
-              email: values.parentEmail!.trim(),
-              password: values.parentPassword!,
-            }
-          : undefined,
-      });
-      setModalOpen(false);
-      reset({ issueStudentLogin: true, issueParentLogin: true });
-      pushToast({
-        variant: 'success',
-        title: 'Student Admitted',
-        description: `${values.firstName} ${values.lastName} (${values.admissionNo}) and selected portal credentials saved.`,
-      });
-      void loadStudents();
-    } catch (err) {
-      pushToast({
-        variant: 'error',
-        title: 'Admission Failed',
-        description: (err as { message?: string })?.message || 'Could not save student record.',
-      });
-    }
-  };
-
   const openIssueLoginModal = (student: StudentDto) => {
     setCredentialTarget(student);
+    const baseUsername = student.portalUsername || student.admissionNo.toLowerCase().replace(/[^a-z0-9._-]/g, '');
     portalForm.reset({
       role: 'student',
       fullName: `${student.firstName} ${student.lastName}`,
-      username: '',
-      email: '',
+      username: baseUsername,
+      email: `${baseUsername}@student.local`,
       password: '',
+      hasExistingStudentLogin: Boolean(student.hasPortalLogin),
     });
   };
 
@@ -262,6 +144,28 @@ export function StudentsModulePage() {
       guardianPhone: student.guardianPhone,
       status: student.status,
     });
+  };
+
+  const onQuickStatusChange = async (
+    student: StudentDto,
+    nextStatus: StudentDto['status'],
+  ) => {
+    if (nextStatus === student.status) return;
+    try {
+      await studentsService.updateStudentStatus(student.id, nextStatus);
+      pushToast({
+        variant: 'success',
+        title: 'Status Updated',
+        description: `${student.firstName} ${student.lastName} marked ${nextStatus}.`,
+      });
+      void loadStudents();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Status Update Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
   };
 
   const onUpdateStudent = async (values: EditStudentValues) => {
@@ -310,27 +214,42 @@ export function StudentsModulePage() {
   const onIssuePortalLogin = async (values: PortalLoginValues) => {
     if (!credentialTarget) return;
     try {
-      const created = await schoolService.createUser({
-        username: values.username,
-        email: values.email,
-        fullName: values.fullName,
-        role: values.role,
-        password: values.password,
-        mustChangePassword: true,
-        linkedEntityId: credentialTarget.id,
-      });
+      if (values.role === 'student') {
+        const res = await studentsService.upsertStudentPortalLogin(credentialTarget.id, {
+          username: values.username.trim(),
+          email: values.email.trim(),
+          password: values.password ? values.password : undefined,
+          mustChangePassword: true,
+        });
+        pushToast({
+          variant: 'success',
+          title: credentialTarget.hasPortalLogin ? 'Student Account Updated' : 'Student Account Created',
+          description: `Student username "@${res.username}" is active.`,
+        });
+      } else {
+        const created = await schoolService.createUser({
+          username: values.username.trim(),
+          email: values.email.trim(),
+          fullName: values.fullName.trim(),
+          role: 'parent',
+          password: values.password!,
+          mustChangePassword: true,
+          linkedEntityId: credentialTarget.id,
+        });
+        pushToast({
+          variant: 'success',
+          title: 'Parent Portal Login Issued',
+          description: `Parent username "@${created.username}" provisioned.`,
+        });
+      }
       setCredentialTarget(null);
       portalForm.reset();
-      pushToast({
-        variant: 'success',
-        title: 'Portal Login Issued',
-        description: `${values.role === 'student' ? 'Student' : 'Parent'} username "${created.username}" provisioned.`,
-      });
+      void loadStudents();
     } catch (err) {
       pushToast({
         variant: 'error',
-        title: 'Credential Creation Failed',
-        description: (err as { message?: string })?.message || 'Could not create portal login.',
+        title: 'Credential Save Failed',
+        description: (err as { message?: string })?.message || 'Could not save portal login.',
       });
     }
   };
@@ -355,13 +274,19 @@ export function StudentsModulePage() {
     {
       key: 'class',
       header: 'Class / Section',
-      render: (s) => `${s.className} · ${s.sectionName}`,
+      render: (s) => `${s.className} · ${s.sectionName} (Roll ${s.rollNo})`,
     },
     {
-      key: 'rollNo',
-      header: 'Roll No',
-      align: 'right',
-      render: (s) => <span className="font-mono">{s.rollNo}</span>,
+      key: 'account',
+      header: 'Student Account',
+      render: (s) =>
+        s.portalUsername ? (
+          <span className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 font-mono text-xs font-medium text-emerald-700">
+            @{s.portalUsername}
+          </span>
+        ) : (
+          <span className="text-xs text-slate-400">No Login</span>
+        ),
     },
     {
       key: 'guardian',
@@ -372,13 +297,19 @@ export function StudentsModulePage() {
       key: 'status',
       header: 'Status',
       render: (s) => (
-        <span
-          className={`text-xs font-medium ${
+        <select
+          aria-label={`Enrollment status for ${s.firstName} ${s.lastName}`}
+          value={s.status}
+          onChange={(e) => void onQuickStatusChange(s, e.target.value as StudentDto['status'])}
+          className={`rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium ${
             s.status === 'Active' ? 'text-emerald-700' : 'text-slate-600'
           }`}
         >
-          {s.status}
-        </span>
+          <option value="Active">Active</option>
+          <option value="Transferred">Transferred</option>
+          <option value="Graduated">Graduated</option>
+          <option value="Archived">Archived</option>
+        </select>
       ),
     },
     {
@@ -400,7 +331,7 @@ export function StudentsModulePage() {
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             <KeyRound className="h-3 w-3" />
-            Login
+            {s.hasPortalLogin ? 'Account' : 'Issue Login'}
           </button>
           <button
             type="button"
@@ -418,8 +349,8 @@ export function StudentsModulePage() {
   return (
     <DashboardLayout
       expectedRole="admin"
-      title="Student Management"
-      subtitle="Admissions, class placements, and School Admin credential issuance for Students & Parents"
+      title="Student Admissions & Directory"
+      subtitle="Admit students, generate admission invoices, and manage Student & Parent portal accounts"
       actions={
         <button
           type="button"
@@ -427,7 +358,7 @@ export function StudentsModulePage() {
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#2563eb] whitespace-nowrap shrink-0"
         >
           <Plus className="h-4 w-4" />
-          Admit Student &amp; Issue Logins
+          Admit Student &amp; Issue Account
         </button>
       }
     >
@@ -438,7 +369,7 @@ export function StudentsModulePage() {
             setSearch(val);
             resetPage();
           }}
-          placeholder="Search by admission no or student name..."
+          placeholder="Search by admission no, name, roll no, or guardian..."
         />
         <FilterPanel
           filters={[
@@ -474,7 +405,7 @@ export function StudentsModulePage() {
         error={apiError}
         onRetry={() => void loadStudents()}
         emptyTitle="No student records found"
-        emptyDescription="Admit students and issue Student & Parent portal credentials once PostgreSQL is connected."
+        emptyDescription="Admit students and issue Student & Parent portal credentials to see them here."
         emptyAction={
           <button
             type="button"
@@ -491,222 +422,34 @@ export function StudentsModulePage() {
         onPageSizeChange={setPageSize}
       />
 
-      <FormModal
+      <StudentAdmissionModal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
-        title="New Student Admission & Portal Credentials"
-        subtitle="School Admin can issue Student and Parent portal usernames & passwords during admission"
-        maxWidthClass="max-w-3xl"
-      >
-        <form onSubmit={handleSubmit(onCreateStudent)} className="space-y-5">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <FormField
-              id="admissionNo"
-              label="Admission Number"
-              required
-              placeholder="e.g. ADM-2082-001"
-              registration={register('admissionNo')}
-              error={errors.admissionNo}
-            />
-            <DatePickerField
-              id="dateOfBirth"
-              label="Date of Birth"
-              required
-              registration={register('dateOfBirth')}
-              error={errors.dateOfBirth}
-            />
-            <FormField
-              id="firstName"
-              label="First Name"
-              required
-              registration={register('firstName')}
-              error={errors.firstName}
-            />
-            <FormField
-              id="lastName"
-              label="Last Name"
-              required
-              registration={register('lastName')}
-              error={errors.lastName}
-            />
-            <SelectField
-              id="gender"
-              label="Gender"
-              required
-              options={[
-                { value: 'Male', label: 'Male' },
-                { value: 'Female', label: 'Female' },
-                { value: 'Other', label: 'Other' },
-              ]}
-              registration={register('gender')}
-              error={errors.gender}
-            />
-            <FormField
-              id="rollNo"
-              label="Roll Number"
-              required
-              registration={register('rollNo')}
-              error={errors.rollNo}
-            />
-            <FormField
-              id="className"
-              label="Class / Grade"
-              required
-              placeholder="e.g. Grade 10"
-              registration={register('className')}
-              error={errors.className}
-            />
-            <FormField
-              id="sectionName"
-              label="Section"
-              required
-              placeholder="e.g. A"
-              registration={register('sectionName')}
-              error={errors.sectionName}
-            />
-            <FormField
-              id="guardianName"
-              label="Primary Guardian Name"
-              required
-              registration={register('guardianName')}
-              error={errors.guardianName}
-            />
-            <FormField
-              id="guardianPhone"
-              label="Guardian Contact Phone"
-              required
-              registration={register('guardianPhone')}
-              error={errors.guardianPhone}
-            />
-          </div>
-
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                <input
-                  type="checkbox"
-                  {...register('issueStudentLogin')}
-                  className="h-4 w-4 rounded border-slate-300 accent-[#3b82f6]"
-                />
-                <span>Issue Student Portal Username &amp; Password</span>
-              </label>
-              {issueStudentLogin && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setValue('studentPassword', generateTempPassword(), { shouldValidate: true })
-                  }
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  Generate
-                </button>
-              )}
-            </div>
-            {issueStudentLogin && (
-              <div className="grid gap-3 sm:grid-cols-3">
-                <FormField
-                  id="st-username"
-                  label="Student Username"
-                  required
-                  registration={register('studentUsername')}
-                  error={errors.studentUsername}
-                />
-                <FormField
-                  id="st-email"
-                  label="Student Email"
-                  type="email"
-                  required
-                  registration={register('studentEmail')}
-                  error={errors.studentEmail}
-                />
-                <FormField
-                  id="st-password"
-                  label="Student Password"
-                  type="text"
-                  required
-                  registration={register('studentPassword')}
-                  error={errors.studentPassword}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                <input
-                  type="checkbox"
-                  {...register('issueParentLogin')}
-                  className="h-4 w-4 rounded border-slate-300 accent-[#3b82f6]"
-                />
-                <span>Issue Parent / Guardian Portal Username &amp; Password</span>
-              </label>
-              {issueParentLogin && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setValue('parentPassword', generateTempPassword(), { shouldValidate: true })
-                  }
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  Generate
-                </button>
-              )}
-            </div>
-            {issueParentLogin && (
-              <div className="grid gap-3 sm:grid-cols-3">
-                <FormField
-                  id="pa-username"
-                  label="Parent Username"
-                  required
-                  registration={register('parentUsername')}
-                  error={errors.parentUsername}
-                />
-                <FormField
-                  id="pa-email"
-                  label="Parent Email"
-                  type="email"
-                  required
-                  registration={register('parentEmail')}
-                  error={errors.parentEmail}
-                />
-                <FormField
-                  id="pa-password"
-                  label="Parent Password"
-                  type="text"
-                  required
-                  registration={register('parentPassword')}
-                  error={errors.parentPassword}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="flex justify-end gap-3 border-t border-slate-200 pt-4">
-            <button
-              type="button"
-              onClick={() => setModalOpen(false)}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] disabled:opacity-60"
-            >
-              {isSubmitting ? 'Saving...' : 'Save Student & Credentials'}
-            </button>
-          </div>
-        </form>
-      </FormModal>
+        onSuccess={(student) => {
+          pushToast({
+            variant: 'success',
+            title: 'Student Admitted',
+            description: `${student.firstName} ${student.lastName} (${student.admissionNo}) and selected accounts saved.`,
+          });
+          void loadStudents();
+        }}
+        onError={(message) => {
+          pushToast({
+            variant: 'error',
+            title: 'Admission Failed',
+            description: message,
+          });
+        }}
+      />
 
       <FormModal
         isOpen={Boolean(credentialTarget)}
         onClose={() => setCredentialTarget(null)}
-        title="Issue Student or Parent Portal Login"
+        title={
+          credentialTarget?.hasPortalLogin && selectedCredentialRole === 'student'
+            ? 'Update Student Portal Account'
+            : 'Issue Student or Parent Portal Login'
+        }
         subtitle={
           credentialTarget
             ? `Linked to ${credentialTarget.firstName} ${credentialTarget.lastName} (${credentialTarget.admissionNo})`
@@ -719,10 +462,26 @@ export function StudentsModulePage() {
             label="Portal Role"
             required
             options={[
-              { value: 'student', label: 'Student Portal Login' },
+              {
+                value: 'student',
+                label: credentialTarget?.hasPortalLogin
+                  ? 'Student Portal Account (Create / Reset)'
+                  : 'Student Portal Login',
+              },
               { value: 'parent', label: 'Parent / Guardian Portal Login' },
             ]}
-            registration={portalForm.register('role')}
+            registration={portalForm.register('role', {
+              onChange: (e) => {
+                if (e.target.value === 'parent' && credentialTarget) {
+                  portalForm.setValue('fullName', credentialTarget.guardianName);
+                } else if (credentialTarget) {
+                  portalForm.setValue(
+                    'fullName',
+                    `${credentialTarget.firstName} ${credentialTarget.lastName}`,
+                  );
+                }
+              },
+            })}
             error={portalForm.formState.errors.role}
           />
           <FormField
@@ -749,7 +508,12 @@ export function StudentsModulePage() {
               error={portalForm.formState.errors.email}
             />
           </div>
-          <div className="flex justify-end">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] text-slate-500">
+              {selectedCredentialRole === 'student' && credentialTarget?.hasPortalLogin
+                ? 'Leave password blank to keep existing password, or enter a new one to reset.'
+                : 'Minimum 8 characters required.'}
+            </span>
             <button
               type="button"
               onClick={() =>
@@ -763,9 +527,13 @@ export function StudentsModulePage() {
           </div>
           <FormField
             id="pl-password"
-            label="Temporary Password"
+            label={
+              selectedCredentialRole === 'student' && credentialTarget?.hasPortalLogin
+                ? 'New Password (Optional)'
+                : 'Temporary Password'
+            }
             type="text"
-            required
+            required={selectedCredentialRole === 'parent' || !credentialTarget?.hasPortalLogin}
             registration={portalForm.register('password')}
             error={portalForm.formState.errors.password}
           />
@@ -782,7 +550,9 @@ export function StudentsModulePage() {
               disabled={portalForm.formState.isSubmitting}
               className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
             >
-              Issue Login
+              {selectedCredentialRole === 'student' && credentialTarget?.hasPortalLogin
+                ? 'Update Account'
+                : 'Issue Login'}
             </button>
           </div>
         </form>

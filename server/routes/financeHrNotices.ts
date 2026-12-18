@@ -11,6 +11,7 @@ import {
   requireAuth,
   requireRoles,
   requireSchoolId,
+  toRoleKey,
 } from '../security.ts';
 
 function toDateStr(val: Date | string): string {
@@ -47,6 +48,144 @@ async function resolveParentChildIds(schoolId: string, userId: string): Promise<
 
 export const financeRouter = Router();
 financeRouter.use(requireAuth);
+
+// Live Financial Summary, Expense Breakdown & Per-Student Fee Ledger
+financeRouter.get(
+  '/summary',
+  requireRoles('admin', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+
+    const [totalsRow, expenseCategories, ledgerRows] = await Promise.all([
+      queryOne<{
+        totalBilled: string;
+        totalCollected: string;
+        totalPending: string;
+        totalDiscounts: string;
+        totalExpenses: string;
+        totalInvoices: string;
+        paidInvoicesCount: string;
+        partialInvoicesCount: string;
+        unpaidInvoicesCount: string;
+        activeStudentCount: string;
+      }>(
+        `SELECT
+          COALESCE((SELECT SUM("NetAmount") FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" <> 'Void'), 0)::text AS "totalBilled",
+          COALESCE((SELECT SUM("PaidAmount") FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" <> 'Void'), 0)::text AS "totalCollected",
+          COALESCE((SELECT SUM("BalanceAmount") FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" <> 'Void'), 0)::text AS "totalPending",
+          COALESCE((SELECT SUM("DiscountAmount") FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" <> 'Void'), 0)::text AS "totalDiscounts",
+          COALESCE((SELECT SUM("Amount") FROM expense_records WHERE "SchoolId" = $1), 0)::text AS "totalExpenses",
+          (SELECT COUNT(*) FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" <> 'Void')::text AS "totalInvoices",
+          (SELECT COUNT(*) FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" = 'Paid')::text AS "paidInvoicesCount",
+          (SELECT COUNT(*) FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" = 'Partial')::text AS "partialInvoicesCount",
+          (SELECT COUNT(*) FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" = 'Unpaid')::text AS "unpaidInvoicesCount",
+          (SELECT COUNT(*) FROM students WHERE "SchoolId" = $1 AND "Status" = 'Active')::text AS "activeStudentCount"`,
+        [schoolId],
+      ),
+      query<{
+        Category: string;
+        TotalAmount: string;
+        Count: string;
+      }>(
+        `SELECT "Category", COALESCE(SUM("Amount"), 0)::text AS "TotalAmount", COUNT(*)::text AS "Count"
+           FROM expense_records
+          WHERE "SchoolId" = $1
+          GROUP BY "Category"
+          ORDER BY SUM("Amount") DESC, "Category" ASC`,
+        [schoolId],
+      ),
+      query<{
+        StudentId: string;
+        AdmissionNo: string;
+        FirstName: string;
+        LastName: string;
+        ClassName: string;
+        SectionName: string;
+        RollNo: string;
+        TotalGross: string;
+        TotalDiscount: string;
+        TotalNet: string;
+        TotalPaid: string;
+        TotalDue: string;
+        InvoiceCount: string;
+        LastPaymentDate: Date | string | null;
+      }>(
+        `SELECT st."Id" AS "StudentId", st."AdmissionNo", st."FirstName", st."LastName",
+                c."Name" AS "ClassName", sec."Name" AS "SectionName", st."RollNo",
+                COALESCE(SUM(CASE WHEN i."Status" <> 'Void' THEN i."GrossAmount" ELSE 0 END), 0)::text AS "TotalGross",
+                COALESCE(SUM(CASE WHEN i."Status" <> 'Void' THEN i."DiscountAmount" ELSE 0 END), 0)::text AS "TotalDiscount",
+                COALESCE(SUM(CASE WHEN i."Status" <> 'Void' THEN i."NetAmount" ELSE 0 END), 0)::text AS "TotalNet",
+                COALESCE(SUM(CASE WHEN i."Status" <> 'Void' THEN i."PaidAmount" ELSE 0 END), 0)::text AS "TotalPaid",
+                COALESCE(SUM(CASE WHEN i."Status" <> 'Void' THEN i."BalanceAmount" ELSE 0 END), 0)::text AS "TotalDue",
+                COUNT(CASE WHEN i."Status" <> 'Void' THEN 1 END)::text AS "InvoiceCount",
+                (SELECT MAX(p."PaidAtUtc") FROM payment_records p WHERE p."StudentId" = st."Id" AND p."IsReversed" = false) AS "LastPaymentDate"
+           FROM students st
+           JOIN class_rooms c ON c."Id" = st."ClassRoomId"
+           JOIN sections sec ON sec."Id" = st."SectionId"
+           LEFT JOIN student_fee_invoices i ON i."StudentId" = st."Id" AND i."SchoolId" = st."SchoolId"
+          WHERE st."SchoolId" = $1
+          GROUP BY st."Id", st."AdmissionNo", st."FirstName", st."LastName", c."Name", sec."Name", st."RollNo"
+          ORDER BY COALESCE(SUM(CASE WHEN i."Status" <> 'Void' THEN i."BalanceAmount" ELSE 0 END), 0) DESC, st."FirstName" ASC`,
+        [schoolId],
+      ),
+    ]);
+
+    const totalBilled = Number(totalsRow?.totalBilled ?? 0);
+    const totalCollected = Number(totalsRow?.totalCollected ?? 0);
+    const totalPending = Number(totalsRow?.totalPending ?? 0);
+    const totalDiscounts = Number(totalsRow?.totalDiscounts ?? 0);
+    const totalExpenses = Number(totalsRow?.totalExpenses ?? 0);
+
+    res.json({
+      totals: {
+        totalBilled,
+        totalCollected,
+        totalPending,
+        totalDiscounts,
+        totalExpenses,
+        netBalance: totalCollected - totalExpenses,
+        totalInvoices: Number(totalsRow?.totalInvoices ?? 0),
+        paidInvoicesCount: Number(totalsRow?.paidInvoicesCount ?? 0),
+        partialInvoicesCount: Number(totalsRow?.partialInvoicesCount ?? 0),
+        unpaidInvoicesCount: Number(totalsRow?.unpaidInvoicesCount ?? 0),
+        activeStudentCount: Number(totalsRow?.activeStudentCount ?? 0),
+      },
+      expensesByCategory: expenseCategories.map((e) => ({
+        category: e.Category || 'General',
+        totalAmount: Number(e.TotalAmount),
+        count: Number(e.Count),
+      })),
+      studentLedgers: ledgerRows.map((row) => {
+        const invoiceCount = Number(row.InvoiceCount);
+        const totalNet = Number(row.TotalNet);
+        const totalPaid = Number(row.TotalPaid);
+        const totalDue = Number(row.TotalDue);
+        let status: 'Paid' | 'Partial' | 'Unpaid' | 'No Invoices' = 'No Invoices';
+        if (invoiceCount > 0) {
+          if (totalDue <= 0) status = 'Paid';
+          else if (totalPaid > 0) status = 'Partial';
+          else status = 'Unpaid';
+        }
+        return {
+          studentId: row.StudentId,
+          admissionNo: row.AdmissionNo,
+          studentName: `${row.FirstName} ${row.LastName}`,
+          className: row.ClassName,
+          sectionName: row.SectionName,
+          rollNo: row.RollNo,
+          totalGross: Number(row.TotalGross),
+          totalDiscount: Number(row.TotalDiscount),
+          totalNet,
+          totalPaid,
+          totalDue,
+          invoiceCount,
+          status,
+          lastPaymentDate: row.LastPaymentDate ? toDateStr(row.LastPaymentDate) : null,
+        };
+      }),
+    });
+  }),
+);
 
 // Fee Structures
 financeRouter.get(
@@ -419,6 +558,121 @@ financeRouter.put(
   }),
 );
 
+financeRouter.patch(
+  '/invoices/:invoiceId/status',
+  requireRoles('admin', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const actor = req.currentUser!;
+    const invoiceId = assertUuid(req.params.invoiceId, 'invoiceId');
+    const requestedStatus = String(req.body?.status ?? '').trim();
+    if (!['Unpaid', 'Partial', 'Paid', 'Void'].includes(requestedStatus)) {
+      throw new HttpError(400, 'Status must be Unpaid, Partial, Paid, or Void.', 'VALIDATION_ERROR');
+    }
+    const paymentMethod = String(req.body?.paymentMethod ?? 'Cash').trim() || 'Cash';
+    const recordPayment = req.body?.recordPayment !== false;
+    const now = new Date();
+
+    const updated = await withTransaction(async (client) => {
+      const inv = await queryOne<{
+        Id: string;
+        InvoiceNo: string;
+        StudentId: string;
+        Title: string;
+        DueDate: Date | string;
+        GrossAmount: string;
+        DiscountAmount: string;
+        NetAmount: string;
+        PaidAmount: string;
+        BalanceAmount: string;
+        FirstName: string;
+        LastName: string;
+        AdmissionNo: string;
+        ClassName: string;
+      }>(
+        `SELECT i."Id", i."InvoiceNo", i."StudentId", i."Title", i."DueDate",
+                i."GrossAmount"::text, i."DiscountAmount"::text, i."NetAmount"::text,
+                i."PaidAmount"::text, i."BalanceAmount"::text,
+                st."FirstName", st."LastName", st."AdmissionNo", c."Name" AS "ClassName"
+           FROM student_fee_invoices i
+           JOIN students st ON st."Id" = i."StudentId"
+           JOIN class_rooms c ON c."Id" = st."ClassRoomId"
+          WHERE i."Id" = $1 AND i."SchoolId" = $2
+          FOR UPDATE`,
+        [invoiceId, schoolId],
+        client,
+      );
+      if (!inv) {
+        throw new HttpError(404, 'Invoice not found.', 'NOT_FOUND');
+      }
+
+      const netAmount = Number(inv.NetAmount);
+      let paidAmount = Number(inv.PaidAmount);
+      let balanceAmount = Number(inv.BalanceAmount);
+
+      if (requestedStatus === 'Paid') {
+        if (recordPayment && balanceAmount > 0) {
+          const receiptNo = `RCP-${yyyymmdd()}-${randomDigits()}`;
+          await query(
+            `INSERT INTO payment_records (
+              "Id", "SchoolId", "ReceiptNo", "InvoiceId", "StudentId", "Amount",
+              "PaymentMethod", "ReferenceNo", "PaidAtUtc", "CollectedByUserId",
+              "CollectedByName", "IsReversed", "CreatedAtUtc"
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,false,$9)`,
+            [
+              crypto.randomUUID(),
+              schoolId,
+              receiptNo,
+              inv.Id,
+              inv.StudentId,
+              balanceAmount,
+              paymentMethod,
+              'Status marked Paid',
+              now,
+              actor.userId,
+              actor.username,
+            ],
+            client,
+          );
+          paidAmount = netAmount;
+        }
+        balanceAmount = 0;
+      } else if (requestedStatus === 'Void') {
+        balanceAmount = 0;
+      } else {
+        balanceAmount = Math.max(0, netAmount - paidAmount);
+      }
+
+      await query(
+        `UPDATE student_fee_invoices
+            SET "PaidAmount" = $1, "BalanceAmount" = $2, "Status" = $3, "UpdatedAtUtc" = $4
+          WHERE "Id" = $5 AND "SchoolId" = $6`,
+        [paidAmount, balanceAmount, requestedStatus, now, invoiceId, schoolId],
+        client,
+      );
+
+      return {
+        id: inv.Id,
+        invoiceNo: inv.InvoiceNo,
+        studentId: inv.StudentId,
+        studentName: `${inv.FirstName} ${inv.LastName}`,
+        admissionNo: inv.AdmissionNo,
+        className: inv.ClassName,
+        title: inv.Title,
+        dueDate: toDateStr(inv.DueDate),
+        grossAmount: Number(inv.GrossAmount),
+        discountAmount: Number(inv.DiscountAmount),
+        netAmount,
+        paidAmount,
+        balanceAmount,
+        status: requestedStatus,
+      };
+    });
+
+    res.json(updated);
+  }),
+);
+
 financeRouter.delete(
   '/invoices/:invoiceId',
   requireRoles('admin', 'accountant'),
@@ -774,6 +1028,7 @@ hrRouter.get(
     const search = String(req.query.search ?? '').trim();
     const department = String(req.query.department ?? '').trim();
     const status = String(req.query.status ?? '').trim();
+    const roleFilter = String(req.query.role ?? '').trim().toLowerCase();
 
     const conditions: string[] = [`e."SchoolId" = $1`];
     const params: unknown[] = [schoolId];
@@ -781,7 +1036,9 @@ hrRouter.get(
     if (search) {
       params.push(`%${search}%`);
       const p = `$${params.length}`;
-      conditions.push(`(e."FullName" ILIKE ${p} OR e."EmployeeCode" ILIKE ${p})`);
+      conditions.push(
+        `(e."FullName" ILIKE ${p} OR e."EmployeeCode" ILIKE ${p} OR e."Designation" ILIKE ${p} OR COALESCE(u."Username", '') ILIKE ${p})`,
+      );
     }
     if (department) {
       params.push(department);
@@ -791,12 +1048,19 @@ hrRouter.get(
       params.push(status);
       conditions.push(`e."Status" = $${params.length}`);
     }
+    if (roleFilter === 'none') {
+      conditions.push(`e."UserId" IS NULL`);
+    } else if (roleFilter && ['teacher', 'hr', 'accountant'].includes(roleFilter)) {
+      params.push(parseRoleKey(roleFilter));
+      conditions.push(`u."Role" = $${params.length}`);
+    }
 
     const whereClause = `WHERE ${conditions.join(' AND ')}`;
     const countRow = await queryOne<{ count: string }>(
       `SELECT COUNT(*)::text AS count
          FROM employees e
          JOIN departments d ON d."Id" = e."DepartmentId"
+         LEFT JOIN app_users u ON u."Id" = e."UserId"
          ${whereClause}`,
       params,
     );
@@ -804,6 +1068,10 @@ hrRouter.get(
 
     const rows = await query<{
       Id: string;
+      UserId: string | null;
+      PortalUsername: string | null;
+      PortalRole: string | null;
+      PortalIsActive: boolean | null;
       EmployeeCode: string;
       FullName: string;
       DepartmentName: string;
@@ -814,11 +1082,14 @@ hrRouter.get(
       EmploymentType: string;
       Status: string;
     }>(
-      `SELECT e."Id", e."EmployeeCode", e."FullName", d."Name" AS "DepartmentName",
+      `SELECT e."Id", e."UserId", u."Username" AS "PortalUsername",
+              u."Role" AS "PortalRole", u."IsActive" AS "PortalIsActive",
+              e."EmployeeCode", e."FullName", d."Name" AS "DepartmentName",
               e."Designation", e."Phone", e."Email", e."JoiningDate",
               e."EmploymentType", e."Status"
          FROM employees e
          JOIN departments d ON d."Id" = e."DepartmentId"
+         LEFT JOIN app_users u ON u."Id" = e."UserId"
          ${whereClause}
          ORDER BY e."CreatedAtUtc" DESC
          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -828,6 +1099,10 @@ hrRouter.get(
     res.json({
       items: rows.map((e) => ({
         id: e.Id,
+        userId: e.UserId,
+        portalUsername: e.PortalUsername,
+        portalRole: e.PortalRole ? toRoleKey(e.PortalRole) : null,
+        portalIsActive: e.PortalIsActive,
         employeeCode: e.EmployeeCode,
         fullName: e.FullName,
         departmentName: e.DepartmentName,
@@ -883,7 +1158,7 @@ hrRouter.post(
     const employeeId = crypto.randomUUID();
     const actor = req.currentUser!;
 
-    const deptNameFinal = await withTransaction(async (client) => {
+    const txResult = await withTransaction(async (client) => {
       let dept = await queryOne<{ Id: string; Name: string }>(
         'SELECT "Id", "Name" FROM departments WHERE "SchoolId" = $1 AND LOWER("Name") = LOWER($2) LIMIT 1',
         [schoolId, departmentName],
@@ -900,8 +1175,14 @@ hrRouter.post(
       }
 
       let userId: string | null = null;
+      let portalUsername: string | null = null;
+      let portalRole: string | null = null;
       if (body.portalLogin?.username && String(body.portalLogin.username).trim()) {
         const username = String(body.portalLogin.username).trim();
+        const rawPassword = String(body.portalLogin.password ?? '');
+        if (rawPassword.length < 8) {
+          throw new HttpError(400, 'Login password must be at least 8 characters.', 'WEAK_PASSWORD');
+        }
         const norm = username.toUpperCase();
         const dupUser = await queryOne<{ Id: string }>(
           'SELECT "Id" FROM app_users WHERE "NormalizedUsername" = $1 LIMIT 1',
@@ -919,14 +1200,33 @@ hrRouter.post(
             'FORBIDDEN',
           );
         }
+        const mustChangePassword =
+          body.portalLogin.mustChangePassword !== undefined
+            ? Boolean(body.portalLogin.mustChangePassword)
+            : true;
         userId = crypto.randomUUID();
-        const hash = await hashPassword(String(body.portalLogin.password ?? ''));
+        portalUsername = username;
+        portalRole = toRoleKey(dbRole);
+        const hash = await hashPassword(rawPassword);
         await query(
           `INSERT INTO app_users (
             "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "Phone",
             "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedByUserId", "CreatedAtUtc"
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,true,$10,$11)`,
-          [userId, schoolId, username, norm, email, fullName, phone, hash, dbRole, actor.userId, now],
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10,$11,$12)`,
+          [
+            userId,
+            schoolId,
+            username,
+            norm,
+            email,
+            fullName,
+            phone,
+            hash,
+            dbRole,
+            mustChangePassword,
+            actor.userId,
+            now,
+          ],
           client,
         );
       }
@@ -953,14 +1253,23 @@ hrRouter.post(
         client,
       );
 
-      return dept.Name;
+      return {
+        deptName: dept.Name,
+        userId,
+        portalUsername,
+        portalRole,
+      };
     });
 
     res.json({
       id: employeeId,
+      userId: txResult.userId,
+      portalUsername: txResult.portalUsername,
+      portalRole: txResult.portalRole,
+      portalIsActive: txResult.userId ? true : null,
       employeeCode,
       fullName,
-      departmentName: deptNameFinal,
+      departmentName: txResult.deptName,
       designation,
       phone,
       email,
@@ -987,8 +1296,8 @@ hrRouter.put(
     const joiningDate = String(body.joiningDate ?? '').trim();
     const empType = mapEmploymentTypeDb(String(body.employmentType ?? 'Full-Time'));
 
-    const existing = await queryOne<{ Status: string }>(
-      'SELECT "Status" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2',
+    const existing = await queryOne<{ Status: string; UserId: string | null }>(
+      'SELECT "Status", "UserId" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2',
       [employeeId, schoolId],
     );
     if (!existing) {
@@ -1014,7 +1323,7 @@ hrRouter.put(
       : existing.Status;
     const now = new Date();
 
-    const deptNameFinal = await withTransaction(async (client) => {
+    const txResult = await withTransaction(async (client) => {
       let dept = await queryOne<{ Id: string; Name: string }>(
         'SELECT "Id", "Name" FROM departments WHERE "SchoolId" = $1 AND LOWER("Name") = LOWER($2) LIMIT 1',
         [schoolId, departmentName],
@@ -1053,14 +1362,55 @@ hrRouter.put(
         client,
       );
 
-      return dept.Name;
+      let portalUsername: string | null = null;
+      let portalRole: string | null = null;
+      let portalIsActive: boolean | null = null;
+
+      if (existing.UserId) {
+        let nextDbRole: string | null = null;
+        if (body.portalRole && req.currentUser?.role === 'admin') {
+          const parsed = parseRoleKey(String(body.portalRole));
+          if (['Teacher', 'Hr', 'Accountant'].includes(parsed)) {
+            nextDbRole = parsed;
+          }
+        }
+        const linkedUser = await queryOne<{
+          Username: string;
+          Role: string;
+          IsActive: boolean;
+        }>(
+          `UPDATE app_users
+              SET "FullName" = $1, "Email" = $2, "Phone" = $3,
+                  "Role" = COALESCE($4, "Role"), "UpdatedAtUtc" = $5
+            WHERE "Id" = $6 AND "SchoolId" = $7
+            RETURNING "Username", "Role", "IsActive"`,
+          [fullName, email, phone, nextDbRole, now, existing.UserId, schoolId],
+          client,
+        );
+        if (linkedUser) {
+          portalUsername = linkedUser.Username;
+          portalRole = toRoleKey(linkedUser.Role);
+          portalIsActive = linkedUser.IsActive;
+        }
+      }
+
+      return {
+        deptName: dept.Name,
+        portalUsername,
+        portalRole,
+        portalIsActive,
+      };
     });
 
     res.json({
       id: employeeId,
+      userId: existing.UserId,
+      portalUsername: txResult.portalUsername,
+      portalRole: txResult.portalRole,
+      portalIsActive: txResult.portalIsActive,
       employeeCode,
       fullName,
-      departmentName: deptNameFinal,
+      departmentName: txResult.deptName,
       designation,
       phone,
       email,
@@ -1071,14 +1421,136 @@ hrRouter.put(
   }),
 );
 
+hrRouter.post(
+  '/employees/:employeeId/portal-login',
+  requireRoles('admin'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const employeeId = assertUuid(req.params.employeeId, 'employeeId');
+    const body = req.body ?? {};
+    const username = String(body.username ?? '').trim();
+    const password = String(body.password ?? '');
+    const dbRole = parseRoleKey(String(body.role ?? ''));
+    if (!['Teacher', 'Hr', 'Accountant'].includes(dbRole)) {
+      throw new HttpError(
+        403,
+        'Staff portal role must be teacher, hr, or accountant.',
+        'FORBIDDEN',
+      );
+    }
+    if (!username || username.length < 3) {
+      throw new HttpError(400, 'Username must be at least 3 characters.', 'VALIDATION_ERROR');
+    }
+
+    const emp = await queryOne<{
+      Id: string;
+      UserId: string | null;
+      FullName: string;
+      Email: string;
+      Phone: string;
+    }>(
+      'SELECT "Id", "UserId", "FullName", "Email", "Phone" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2',
+      [employeeId, schoolId],
+    );
+    if (!emp) {
+      throw new HttpError(404, 'Employee record not found.', 'NOT_FOUND');
+    }
+
+    const mustChangePassword =
+      body.mustChangePassword !== undefined ? Boolean(body.mustChangePassword) : true;
+    const norm = username.toUpperCase();
+    const now = new Date();
+    const actor = req.currentUser!;
+
+    if (!emp.UserId && password.length < 8) {
+      throw new HttpError(400, 'Initial password must be at least 8 characters.', 'WEAK_PASSWORD');
+    }
+    if (password && password.length < 8) {
+      throw new HttpError(400, 'Password must be at least 8 characters.', 'WEAK_PASSWORD');
+    }
+
+    const nextHash = password ? await hashPassword(password) : null;
+
+    const finalUserId = await withTransaction(async (client) => {
+      if (emp.UserId) {
+        const dup = await queryOne<{ Id: string }>(
+          'SELECT "Id" FROM app_users WHERE "Id" <> $1 AND "NormalizedUsername" = $2 LIMIT 1',
+          [emp.UserId, norm],
+          client,
+        );
+        if (dup) {
+          throw new HttpError(409, `Username '${username}' already exists.`, 'DUPLICATE_USERNAME');
+        }
+        await query(
+          `UPDATE app_users
+              SET "Username" = $1, "NormalizedUsername" = $2, "Role" = $3,
+                  "PasswordHash" = COALESCE($4, "PasswordHash"),
+                  "MustChangePassword" = CASE WHEN $4 IS NOT NULL THEN $5 ELSE "MustChangePassword" END,
+                  "IsActive" = true, "UpdatedAtUtc" = $6
+            WHERE "Id" = $7 AND "SchoolId" = $8`,
+          [username, norm, dbRole, nextHash, mustChangePassword, now, emp.UserId, schoolId],
+          client,
+        );
+        return emp.UserId;
+      }
+
+      const dup = await queryOne<{ Id: string }>(
+        'SELECT "Id" FROM app_users WHERE "NormalizedUsername" = $1 LIMIT 1',
+        [norm],
+        client,
+      );
+      if (dup) {
+        throw new HttpError(409, `Username '${username}' already exists.`, 'DUPLICATE_USERNAME');
+      }
+
+      const newUserId = crypto.randomUUID();
+      await query(
+        `INSERT INTO app_users (
+          "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "Phone",
+          "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedByUserId", "CreatedAtUtc"
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10,$11,$12)`,
+        [
+          newUserId,
+          schoolId,
+          username,
+          norm,
+          emp.Email,
+          emp.FullName,
+          emp.Phone,
+          nextHash,
+          dbRole,
+          mustChangePassword,
+          actor.userId,
+          now,
+        ],
+        client,
+      );
+      await query(
+        'UPDATE employees SET "UserId" = $1, "UpdatedAtUtc" = $2 WHERE "Id" = $3 AND "SchoolId" = $4',
+        [newUserId, now, employeeId, schoolId],
+        client,
+      );
+      return newUserId;
+    });
+
+    res.json({
+      employeeId,
+      userId: finalUserId,
+      username,
+      role: toRoleKey(dbRole),
+      isActive: true,
+    });
+  }),
+);
+
 hrRouter.delete(
   '/employees/:employeeId',
   requireRoles('admin', 'hr'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const employeeId = assertUuid(req.params.employeeId, 'employeeId');
-    const existing = await queryOne<{ Id: string }>(
-      'SELECT "Id" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2',
+    const existing = await queryOne<{ Id: string; UserId: string | null }>(
+      'SELECT "Id", "UserId" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2',
       [employeeId, schoolId],
     );
     if (!existing) {
@@ -1101,6 +1573,13 @@ hrRouter.delete(
         [employeeId, schoolId],
         client,
       );
+      if (existing.UserId) {
+        await query(
+          `DELETE FROM app_users WHERE "Id" = $1 AND "SchoolId" = $2 AND "Role" IN ('Teacher', 'Hr', 'Accountant')`,
+          [existing.UserId, schoolId],
+          client,
+        );
+      }
     });
 
     res.status(204).send();

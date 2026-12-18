@@ -3,11 +3,17 @@ import type { PaginatedResponse } from '../types/common';
 import type {
   ExpenseRecordDto,
   FeeStructureDto,
+  FinanceSummaryDto,
   PaymentRecordDto,
   StudentFeeInvoiceDto,
 } from '../types/domain';
 
 export const financeService = {
+  async getSummary(): Promise<FinanceSummaryDto> {
+    const res = await axiosClient.get<FinanceSummaryDto>('/finance/summary');
+    return res.data;
+  },
+
   async listFeeStructures(): Promise<FeeStructureDto[]> {
     const res = await axiosClient.get<FeeStructureDto[]>('/finance/fee-structures');
     return res.data;
@@ -68,6 +74,18 @@ export const financeService = {
     const res = await axiosClient.put<StudentFeeInvoiceDto>(
       `/finance/invoices/${invoiceId}`,
       payload,
+    );
+    return res.data;
+  },
+
+  async updateInvoiceStatus(
+    invoiceId: string,
+    status: 'Unpaid' | 'Partial' | 'Paid' | 'Void',
+    options?: { paymentMethod?: string; recordPayment?: boolean },
+  ): Promise<StudentFeeInvoiceDto> {
+    const res = await axiosClient.patch<StudentFeeInvoiceDto>(
+      `/finance/invoices/${invoiceId}/status`,
+      { status, ...options },
     );
     return res.data;
   },

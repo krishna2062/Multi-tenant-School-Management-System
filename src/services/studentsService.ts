@@ -36,6 +36,12 @@ export const studentsService = {
       email: string;
       password: string;
     };
+    initialInvoice?: {
+      title: string;
+      dueDate: string;
+      grossAmount: number;
+      discountAmount?: number;
+    };
   }): Promise<StudentDto> {
     const res = await axiosClient.post<StudentDto>('/students', payload);
     return res.data;
@@ -58,6 +64,33 @@ export const studentsService = {
     },
   ): Promise<StudentDto> {
     const res = await axiosClient.put<StudentDto>(`/students/${studentId}`, payload);
+    return res.data;
+  },
+
+  async updateStudentStatus(
+    studentId: string,
+    status: 'Active' | 'Transferred' | 'Graduated' | 'Archived',
+  ): Promise<{ id: string; status: StudentDto['status'] }> {
+    const res = await axiosClient.patch<{ id: string; status: StudentDto['status'] }>(
+      `/students/${studentId}/status`,
+      { status },
+    );
+    return res.data;
+  },
+
+  async upsertStudentPortalLogin(
+    studentId: string,
+    payload: {
+      username: string;
+      email?: string;
+      password?: string;
+      mustChangePassword?: boolean;
+    },
+  ): Promise<{ userId: string; username: string; studentId: string }> {
+    const res = await axiosClient.post<{ userId: string; username: string; studentId: string }>(
+      `/students/${studentId}/portal-login`,
+      payload,
+    );
     return res.data;
   },
 

@@ -1,10 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
+  BarChart,
+  Bar,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   AlertCircle,
   BarChart3,
+  CheckCircle2,
   CreditCard,
   Pencil,
   Percent,
@@ -34,9 +45,11 @@ import type {
   DashboardMetricsDto,
   ExpenseRecordDto,
   FeeStructureDto,
+  FinanceSummaryDto,
   PaymentRecordDto,
   StudentDto,
   StudentFeeInvoiceDto,
+  StudentFeeLedgerDto,
 } from '../../types/domain';
 import { useAuth } from '../auth/AuthContext';
 
@@ -83,6 +96,7 @@ const expenseSchema = z.object({
 export function AccountantDashboardPage() {
   const { schoolSettings } = useAuth();
   const [metrics, setMetrics] = useState<DashboardMetricsDto | null>(null);
+  const [summary, setSummary] = useState<FinanceSummaryDto | null>(null);
   const [todayCollection, setTodayCollection] = useState<number | null>(null);
 
   useEffect(() => {
@@ -90,6 +104,11 @@ export function AccountantDashboardPage() {
       .getDashboardMetrics('accountant')
       .then(setMetrics)
       .catch(() => setMetrics(null));
+
+    void financeService
+      .getSummary()
+      .then(setSummary)
+      .catch(() => setSummary(null));
 
     const todayStr = new Date().toISOString().slice(0, 10);
     void financeService
@@ -103,47 +122,209 @@ export function AccountantDashboardPage() {
       .catch(() => setTodayCollection(null));
   }, []);
 
+  const totals = summary?.totals;
+  const hasChartData = Boolean(
+    totals && (totals.totalBilled > 0 || totals.totalCollected > 0 || totals.totalExpenses > 0),
+  );
+  const chartSeries = hasChartData && totals
+    ? [
+        { label: 'Total Billed', amount: totals.totalBilled },
+        { label: 'Collected', amount: totals.totalCollected },
+        { label: 'Pending Dues', amount: totals.totalPending },
+        { label: 'Expenses', amount: totals.totalExpenses },
+      ]
+    : [];
+
   return (
     <DashboardLayout
       expectedRole="accountant"
       title="Financial Overview"
-      subtitle="Fee structures, collections, pending dues, expenses, and audited receipts"
+      subtitle="School-wide fee calculations, student payments, expense breakdowns, and audited receipts"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/accountant/expenses"
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            Record Expense
+          </Link>
+          <Link
+            to="/accountant/reports"
+            className="rounded-lg bg-[#3b82f6] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] whitespace-nowrap shrink-0"
+          >
+            Student Calculation Ledger
+          </Link>
+        </div>
+      }
     >
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <StatCard
-          label="Today's Collection"
-          value={formatCurrency(todayCollection, schoolSettings.currencyCode)}
-          helperText="Verified receipts issued today"
+          label="Total Billed"
+          value={formatCurrency(totals?.totalBilled, schoolSettings.currencyCode)}
+          helperText={`${totals?.totalInvoices ?? 0} active invoices`}
           icon={<CreditCard className="h-5 w-5" />}
         />
         <StatCard
-          label="Monthly Collection"
-          value={formatCurrency(metrics?.monthlyFeeCollection, schoolSettings.currencyCode)}
-          helperText="Current calendar month"
+          label="Total Collected"
+          value={formatCurrency(
+            totals?.totalCollected ?? metrics?.monthlyFeeCollection,
+            schoolSettings.currencyCode,
+          )}
+          helperText={`Today: ${formatCurrency(todayCollection, schoolSettings.currencyCode)}`}
           icon={<Wallet className="h-5 w-5" />}
         />
         <StatCard
           label="Pending Fee Dues"
-          value={formatCurrency(metrics?.outstandingFeesTotal, schoolSettings.currencyCode)}
+          value={formatCurrency(
+            totals?.totalPending ?? metrics?.outstandingFeesTotal,
+            schoolSettings.currencyCode,
+          )}
           helperText="Across unpaid & partial invoices"
           icon={<AlertCircle className="h-5 w-5" />}
         />
         <StatCard
-          label="Monthly Expenses"
-          value={formatCurrency(metrics?.monthlyExpensesTotal, schoolSettings.currencyCode)}
+          label="Total Expenses"
+          value={formatCurrency(
+            totals?.totalExpenses ?? metrics?.monthlyExpensesTotal,
+            schoolSettings.currencyCode,
+          )}
           helperText="Recorded operational expenses"
           icon={<TrendingDown className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Net School Balance"
+          value={formatCurrency(totals?.netBalance, schoolSettings.currencyCode)}
+          helperText="Collected minus expenses"
+          icon={<BarChart3 className="h-5 w-5" />}
         />
       </div>
 
       <AnalyticsChartCard
-        title="Daily Collection & Expense Ledger"
-        subtitle="Computed directly from audited Payments and Expenses tables"
-        hasData={false}
+        title="Collection, Pending Dues & Expense Overview"
+        subtitle="Computed directly from audited Invoices, Payments, and Expense vouchers"
+        hasData={chartSeries.length > 0}
         emptyDescription="Collection and expense totals update dynamically as invoices, payments, and vouchers are recorded."
       >
-        <div />
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={chartSeries}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+            <XAxis dataKey="label" tick={{ fontSize: 12 }} />
+            <YAxis tick={{ fontSize: 12 }} />
+            <Tooltip />
+            <Bar dataKey="amount" fill="#0a3b54" radius={[6, 6, 0, 0]} />
+          </BarChart>
+        </ResponsiveContainer>
       </AnalyticsChartCard>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Where School Expenses Occurred
+              </h3>
+              <p className="text-xs text-slate-500">
+                Expense breakdown by category across all recorded vouchers
+              </p>
+            </div>
+            <Link
+              to="/accountant/expenses"
+              className="text-xs font-semibold text-[#3b82f6] hover:underline"
+            >
+              Manage Expenses →
+            </Link>
+          </div>
+          {!summary || summary.expensesByCategory.length === 0 ? (
+            <p className="py-6 text-xs text-slate-500">
+              No expense vouchers recorded yet. Add expenses in Expense Records to track spending by category.
+            </p>
+          ) : (
+            <div className="mt-3 divide-y divide-slate-100">
+              {summary.expensesByCategory.map((cat) => (
+                <div key={cat.category} className="flex items-center justify-between py-2.5 text-xs">
+                  <div>
+                    <p className="font-medium text-slate-900">{cat.category}</p>
+                    <p className="text-[11px] text-slate-500">{cat.count} voucher(s)</p>
+                  </div>
+                  <span className="font-semibold text-rose-700">
+                    {formatCurrency(cat.totalAmount, schoolSettings.currencyCode)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Student Payment &amp; Due Calculation
+              </h3>
+              <p className="text-xs text-slate-500">
+                Per-student billed, paid, and remaining balance overview
+              </p>
+            </div>
+            <Link
+              to="/accountant/reports"
+              className="text-xs font-semibold text-[#3b82f6] hover:underline"
+            >
+              Full Ledger →
+            </Link>
+          </div>
+          {!summary || summary.studentLedgers.length === 0 ? (
+            <p className="py-6 text-xs text-slate-500">
+              No student records found yet. Student billing calculations will appear here automatically.
+            </p>
+          ) : (
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    <th className="py-2 pr-3">Student</th>
+                    <th className="py-2 pr-3 text-right">Paid</th>
+                    <th className="py-2 pr-3 text-right">Due</th>
+                    <th className="py-2 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {summary.studentLedgers.slice(0, 6).map((st) => (
+                    <tr key={st.studentId}>
+                      <td className="py-2.5 pr-3">
+                        <p className="font-medium text-slate-900">{st.studentName}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {st.admissionNo} · {st.className}
+                        </p>
+                      </td>
+                      <td className="py-2.5 pr-3 text-right font-medium text-emerald-700">
+                        {formatCurrency(st.totalPaid, schoolSettings.currencyCode)}
+                      </td>
+                      <td className="py-2.5 pr-3 text-right font-semibold text-rose-700">
+                        {formatCurrency(st.totalDue, schoolSettings.currencyCode)}
+                      </td>
+                      <td className="py-2.5 text-right">
+                        <span
+                          className={`inline-flex rounded px-2 py-0.5 text-[11px] font-semibold ${
+                            st.status === 'Paid'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : st.status === 'Partial'
+                                ? 'bg-amber-50 text-amber-700'
+                                : st.status === 'Unpaid'
+                                  ? 'bg-rose-50 text-rose-700'
+                                  : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {st.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
     </DashboardLayout>
   );
 }
@@ -360,6 +541,7 @@ export function AccountantStudentFeesPage() {
   const { schoolSettings } = useAuth();
   const { toasts, pushToast, dismissToast } = useToastState();
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const debouncedSearch = useDebounce(search, 300);
   const [rows, setRows] = useState<StudentFeeInvoiceDto[]>([]);
   const [students, setStudents] = useState<StudentDto[]>([]);
@@ -367,6 +549,7 @@ export function AccountantStudentFeesPage() {
   const [apiError, setApiError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<StudentFeeInvoiceDto | null>(null);
+  const [payTarget, setPayTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -379,6 +562,14 @@ export function AccountantStudentFeesPage() {
     resolver: zodResolver(editInvoiceSchema),
   });
 
+  const payForm = useForm<{
+    amount: number;
+    paymentMethod: 'Cash' | 'Bank Transfer' | 'Cheque' | 'Online';
+    referenceNo?: string;
+  }>({
+    defaultValues: { paymentMethod: 'Cash' },
+  });
+
   const loadInvoices = useCallback(async () => {
     setLoading(true);
     setApiError(null);
@@ -386,8 +577,9 @@ export function AccountantStudentFeesPage() {
       const [invRes, stuRes] = await Promise.all([
         financeService.listInvoices({
           page: 1,
-          pageSize: 50,
+          pageSize: 100,
           search: debouncedSearch || undefined,
+          status: statusFilter || undefined,
         }),
         studentsService.listStudents({ page: 1, pageSize: 100 }),
       ]);
@@ -398,7 +590,7 @@ export function AccountantStudentFeesPage() {
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch]);
+  }, [debouncedSearch, statusFilter]);
 
   useEffect(() => {
     void loadInvoices();
@@ -447,6 +639,69 @@ export function AccountantStudentFeesPage() {
     }
   };
 
+  const onQuickStatusChange = async (
+    inv: StudentFeeInvoiceDto,
+    nextStatus: StudentFeeInvoiceDto['status'],
+  ) => {
+    if (nextStatus === inv.status) return;
+    try {
+      await financeService.updateInvoiceStatus(inv.id, nextStatus, {
+        recordPayment: nextStatus === 'Paid',
+        paymentMethod: 'Cash',
+      });
+      pushToast({
+        variant: 'success',
+        title: 'Status Updated',
+        description: `${inv.invoiceNo} marked ${nextStatus}.`,
+      });
+      void loadInvoices();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Status Update Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const openCollect = (inv: StudentFeeInvoiceDto) => {
+    setPayTarget(inv);
+    payForm.reset({
+      amount: inv.balanceAmount,
+      paymentMethod: 'Cash',
+      referenceNo: '',
+    });
+  };
+
+  const onCollectPayment = async (values: {
+    amount: number;
+    paymentMethod: 'Cash' | 'Bank Transfer' | 'Cheque' | 'Online';
+    referenceNo?: string;
+  }) => {
+    if (!payTarget) return;
+    try {
+      const receipt = await financeService.collectPayment({
+        invoiceId: payTarget.id,
+        amount: values.amount,
+        paymentMethod: values.paymentMethod,
+        referenceNo: values.referenceNo,
+      });
+      setPayTarget(null);
+      pushToast({
+        variant: 'success',
+        title: 'Payment Recorded',
+        description: `Receipt ${receipt.receiptNo} issued.`,
+      });
+      void loadInvoices();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Payment Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
   const onDelete = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
@@ -473,12 +728,46 @@ export function AccountantStudentFeesPage() {
     { key: 'net', header: 'Net Amount', align: 'right', render: (i) => formatCurrency(i.netAmount, schoolSettings.currencyCode) },
     { key: 'paid', header: 'Paid', align: 'right', render: (i) => formatCurrency(i.paidAmount, schoolSettings.currencyCode) },
     { key: 'bal', header: 'Balance', align: 'right', render: (i) => formatCurrency(i.balanceAmount, schoolSettings.currencyCode) },
-    { key: 'status', header: 'Status', render: (i) => i.status },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (i) => (
+        <select
+          aria-label={`Invoice status for ${i.invoiceNo}`}
+          value={i.status}
+          onChange={(e) => void onQuickStatusChange(i, e.target.value as StudentFeeInvoiceDto['status'])}
+          className={`rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium ${
+            i.status === 'Paid'
+              ? 'text-emerald-700'
+              : i.status === 'Partial'
+                ? 'text-amber-700'
+                : i.status === 'Void'
+                  ? 'text-slate-400'
+                  : 'text-rose-700'
+          }`}
+        >
+          <option value="Unpaid">Unpaid</option>
+          <option value="Partial">Partial</option>
+          <option value="Paid">Paid</option>
+          <option value="Void">Void</option>
+        </select>
+      ),
+    },
     {
       key: 'actions',
       header: 'Actions',
       render: (i) => (
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {i.balanceAmount > 0 && i.status !== 'Void' && (
+            <button
+              type="button"
+              onClick={() => openCollect(i)}
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+            >
+              <CreditCard className="h-3 w-3" />
+              Collect
+            </button>
+          )}
           <button
             type="button"
             onClick={() => openEdit(i)}
@@ -504,7 +793,7 @@ export function AccountantStudentFeesPage() {
     <DashboardLayout
       expectedRole="accountant"
       title="Student Fee Records"
-      subtitle="Search student invoices, balances, and payment statuses"
+      subtitle="Search student invoices, collect fees, and update payment statuses"
       actions={
         <button
           type="button"
@@ -516,8 +805,20 @@ export function AccountantStudentFeesPage() {
         </button>
       }
     >
-      <div className="rounded-xl border border-slate-200 bg-white p-4">
+      <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
         <SearchBar value={search} onChange={setSearch} placeholder="Search invoice no, student name, or admission no..." />
+        <select
+          aria-label="Filter invoices by status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#3b82f6] focus:outline-none"
+        >
+          <option value="">All Statuses</option>
+          <option value="Unpaid">Unpaid</option>
+          <option value="Partial">Partial</option>
+          <option value="Paid">Paid</option>
+          <option value="Void">Void</option>
+        </select>
       </div>
       <DataTable
         columns={cols}
@@ -584,6 +885,34 @@ export function AccountantStudentFeesPage() {
             </button>
             <button type="submit" disabled={editForm.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
               Save Changes
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      <FormModal isOpen={Boolean(payTarget)} onClose={() => setPayTarget(null)} title={`Collect Payment: ${payTarget?.invoiceNo ?? ''}`}>
+        <form onSubmit={payForm.handleSubmit(onCollectPayment)} className="space-y-4">
+          <FormField id="acc-pay-amt" label="Amount Collected" type="number" step="0.01" required registration={payForm.register('amount', { valueAsNumber: true })} error={payForm.formState.errors.amount} />
+          <SelectField
+            id="acc-pay-method"
+            label="Payment Method"
+            required
+            options={[
+              { value: 'Cash', label: 'Cash' },
+              { value: 'Bank Transfer', label: 'Bank Transfer' },
+              { value: 'Cheque', label: 'Cheque' },
+              { value: 'Online', label: 'Online' },
+            ]}
+            registration={payForm.register('paymentMethod')}
+            error={payForm.formState.errors.paymentMethod}
+          />
+          <FormField id="acc-pay-ref" label="Reference No (Optional)" registration={payForm.register('referenceNo')} error={payForm.formState.errors.referenceNo} />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setPayTarget(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Cancel
+            </button>
+            <button type="submit" disabled={payForm.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
+              Record Payment
             </button>
           </div>
         </form>
@@ -756,9 +1085,19 @@ export function AccountantPaymentsPage() {
 
 export function AccountantDuesPage() {
   const { schoolSettings } = useAuth();
+  const { toasts, pushToast, dismissToast } = useToastState();
   const [rows, setRows] = useState<StudentFeeInvoiceDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [payTarget, setPayTarget] = useState<StudentFeeInvoiceDto | null>(null);
+
+  const payForm = useForm<{
+    amount: number;
+    paymentMethod: 'Cash' | 'Bank Transfer' | 'Cheque' | 'Online';
+    referenceNo?: string;
+  }>({
+    defaultValues: { paymentMethod: 'Cash' },
+  });
 
   const loadDues = useCallback(async () => {
     setLoading(true);
@@ -777,12 +1116,95 @@ export function AccountantDuesPage() {
     void loadDues();
   }, [loadDues]);
 
+  const markPaid = async (inv: StudentFeeInvoiceDto) => {
+    try {
+      await financeService.updateInvoiceStatus(inv.id, 'Paid', {
+        recordPayment: true,
+        paymentMethod: 'Cash',
+      });
+      pushToast({
+        variant: 'success',
+        title: 'Invoice Marked Paid',
+        description: `${inv.invoiceNo} settled in full.`,
+      });
+      void loadDues();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Update Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const openCollect = (inv: StudentFeeInvoiceDto) => {
+    setPayTarget(inv);
+    payForm.reset({
+      amount: inv.balanceAmount,
+      paymentMethod: 'Cash',
+      referenceNo: '',
+    });
+  };
+
+  const onCollectPayment = async (values: {
+    amount: number;
+    paymentMethod: 'Cash' | 'Bank Transfer' | 'Cheque' | 'Online';
+    referenceNo?: string;
+  }) => {
+    if (!payTarget) return;
+    try {
+      const receipt = await financeService.collectPayment({
+        invoiceId: payTarget.id,
+        amount: values.amount,
+        paymentMethod: values.paymentMethod,
+        referenceNo: values.referenceNo,
+      });
+      setPayTarget(null);
+      pushToast({
+        variant: 'success',
+        title: 'Payment Collected',
+        description: `Receipt ${receipt.receiptNo} issued.`,
+      });
+      void loadDues();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Collection Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
   const cols: DataColumn<StudentFeeInvoiceDto>[] = [
     { key: 'inv', header: 'Invoice No', render: (i) => <span className="font-mono text-xs">{i.invoiceNo}</span> },
     { key: 'student', header: 'Student', render: (i) => `${i.studentName} (${i.admissionNo})` },
     { key: 'due', header: 'Due Date', render: (i) => formatDateShort(i.dueDate) },
     { key: 'bal', header: 'Balance Due', align: 'right', render: (i) => formatCurrency(i.balanceAmount, schoolSettings.currencyCode) },
     { key: 'status', header: 'Status', render: (i) => i.status },
+    {
+      key: 'actions',
+      header: 'Actions',
+      render: (i) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openCollect(i)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <CreditCard className="h-3 w-3" />
+            Collect
+          </button>
+          <button
+            type="button"
+            onClick={() => void markPaid(i)}
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+          >
+            <CheckCircle2 className="h-3 w-3" />
+            Mark Paid
+          </button>
+        </div>
+      ),
+    },
   ];
 
   return (
@@ -801,6 +1223,34 @@ export function AccountantDuesPage() {
         emptyTitle="No outstanding dues"
         emptyDescription="Unpaid and partial student invoices with due balances will appear here."
       />
+      <FormModal isOpen={Boolean(payTarget)} onClose={() => setPayTarget(null)} title={`Collect Due: ${payTarget?.invoiceNo ?? ''}`}>
+        <form onSubmit={payForm.handleSubmit(onCollectPayment)} className="space-y-4">
+          <FormField id="due-pay-amt" label="Amount Collected" type="number" step="0.01" required registration={payForm.register('amount', { valueAsNumber: true })} error={payForm.formState.errors.amount} />
+          <SelectField
+            id="due-pay-method"
+            label="Payment Method"
+            required
+            options={[
+              { value: 'Cash', label: 'Cash' },
+              { value: 'Bank Transfer', label: 'Bank Transfer' },
+              { value: 'Cheque', label: 'Cheque' },
+              { value: 'Online', label: 'Online' },
+            ]}
+            registration={payForm.register('paymentMethod')}
+            error={payForm.formState.errors.paymentMethod}
+          />
+          <FormField id="due-pay-ref" label="Reference No (Optional)" registration={payForm.register('referenceNo')} error={payForm.formState.errors.referenceNo} />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setPayTarget(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Cancel
+            </button>
+            <button type="submit" disabled={payForm.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
+              Record Payment
+            </button>
+          </div>
+        </form>
+      </FormModal>
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
 }
@@ -1042,17 +1492,189 @@ export function AccountantExpensesPage() {
 }
 
 export function AccountantReportsPage() {
+  const { schoolSettings } = useAuth();
+  const [summary, setSummary] = useState<FinanceSummaryDto | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+
+  const loadSummary = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setSummary(await financeService.getSummary());
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load financial calculation ledger.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSummary();
+  }, [loadSummary]);
+
+  const filteredStudents = useMemo(() => {
+    const list = summary?.studentLedgers ?? [];
+    const q = search.trim().toLowerCase();
+    return list.filter((s) => {
+      if (statusFilter && s.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        s.studentName.toLowerCase().includes(q) ||
+        s.admissionNo.toLowerCase().includes(q) ||
+        s.className.toLowerCase().includes(q)
+      );
+    });
+  }, [search, statusFilter, summary]);
+
+  const ledgerCols: DataColumn<StudentFeeLedgerDto>[] = [
+    { key: 'adm', header: 'Admission No', render: (s) => <span className="font-mono text-xs">{s.admissionNo}</span> },
+    { key: 'name', header: 'Student Name', render: (s) => <span className="font-medium text-slate-900">{s.studentName}</span> },
+    { key: 'class', header: 'Class / Section', render: (s) => `${s.className} · ${s.sectionName}` },
+    { key: 'count', header: 'Invoices', align: 'right', render: (s) => s.invoiceCount },
+    { key: 'gross', header: 'Gross Billed', align: 'right', render: (s) => formatCurrency(s.totalGross, schoolSettings.currencyCode) },
+    { key: 'disc', header: 'Discount', align: 'right', render: (s) => formatCurrency(s.totalDiscount, schoolSettings.currencyCode) },
+    { key: 'net', header: 'Net Payable', align: 'right', render: (s) => formatCurrency(s.totalNet, schoolSettings.currencyCode) },
+    { key: 'paid', header: 'Amount Paid', align: 'right', render: (s) => <span className="font-semibold text-emerald-700">{formatCurrency(s.totalPaid, schoolSettings.currencyCode)}</span> },
+    { key: 'due', header: 'Balance Due', align: 'right', render: (s) => <span className={s.totalDue > 0 ? 'font-semibold text-rose-700' : 'text-slate-600'}>{formatCurrency(s.totalDue, schoolSettings.currencyCode)}</span> },
+    { key: 'last', header: 'Last Payment', render: (s) => (s.lastPaymentDate ? formatDateShort(s.lastPaymentDate) : '—') },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (s) => (
+        <span
+          className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold ${
+            s.status === 'Paid'
+              ? 'bg-emerald-50 text-emerald-700'
+              : s.status === 'Partial'
+                ? 'bg-amber-50 text-amber-700'
+                : s.status === 'Unpaid'
+                  ? 'bg-rose-50 text-rose-700'
+                  : 'bg-slate-100 text-slate-500'
+          }`}
+        >
+          {s.status}
+        </span>
+      ),
+    },
+  ];
+
+  const totals = summary?.totals;
+  const totalExpenses = totals?.totalExpenses ?? 0;
+
   return (
     <DashboardLayout
       expectedRole="accountant"
-      title="Financial Reports"
-      subtitle="Daily collection, pending dues, expense ledger, and monthly reconciliation"
+      title="Financial Calculation & Ledger Reports"
+      subtitle="Complete per-student fee calculations, expense category breakdown, and net school cashflow"
     >
-      <EmptyState
-        icon={<BarChart3 className="h-5 w-5" />}
-        title="PostgreSQL Financial Ledgers Active"
-        description="Use Student Fee Records, Payments & Receipts, Pending Dues, and Expense Records for live auditing."
-      />
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <StatCard
+          label="Total Billed (Net)"
+          value={formatCurrency(totals?.totalBilled, schoolSettings.currencyCode)}
+          helperText={`Discounts: ${formatCurrency(totals?.totalDiscounts, schoolSettings.currencyCode)}`}
+          icon={<CreditCard className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Total Collected"
+          value={formatCurrency(totals?.totalCollected, schoolSettings.currencyCode)}
+          helperText={`${totals?.paidInvoicesCount ?? 0} settled invoices`}
+          icon={<Wallet className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Pending Dues"
+          value={formatCurrency(totals?.totalPending, schoolSettings.currencyCode)}
+          helperText={`${(totals?.unpaidInvoicesCount ?? 0) + (totals?.partialInvoicesCount ?? 0)} open invoices`}
+          icon={<AlertCircle className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Total Expenses"
+          value={formatCurrency(totalExpenses, schoolSettings.currencyCode)}
+          helperText={`${summary?.expensesByCategory.length ?? 0} categories`}
+          icon={<TrendingDown className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Net Balance"
+          value={formatCurrency(totals?.netBalance, schoolSettings.currencyCode)}
+          helperText="Collected minus expenses"
+          icon={<BarChart3 className="h-5 w-5" />}
+        />
+      </div>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <h3 className="text-sm font-semibold text-slate-900">
+          Expense Breakdown (Where School Funds Were Spent)
+        </h3>
+        <p className="mt-0.5 text-xs text-slate-500">
+          Exact spending per expense category calculated from recorded expense vouchers
+        </p>
+        {!summary || summary.expensesByCategory.length === 0 ? (
+          <p className="mt-4 text-xs text-slate-500">No expense records found yet.</p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  <th className="py-2 pr-3">Expense Category</th>
+                  <th className="py-2 pr-3 text-right">Vouchers</th>
+                  <th className="py-2 pr-3 text-right">Total Spent</th>
+                  <th className="py-2 text-right">Share</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {summary.expensesByCategory.map((cat) => {
+                  const pct = totalExpenses > 0 ? ((cat.totalAmount / totalExpenses) * 100).toFixed(1) : '0.0';
+                  return (
+                    <tr key={cat.category}>
+                      <td className="py-2.5 pr-3 font-medium text-slate-900">{cat.category}</td>
+                      <td className="py-2.5 pr-3 text-right text-slate-600">{cat.count}</td>
+                      <td className="py-2.5 pr-3 text-right font-semibold text-rose-700">
+                        {formatCurrency(cat.totalAmount, schoolSettings.currencyCode)}
+                      </td>
+                      <td className="py-2.5 text-right text-slate-500">{pct}%</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <div className="space-y-3">
+        <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
+          <SearchBar
+            value={search}
+            onChange={setSearch}
+            placeholder="Search student name, admission no, or class..."
+          />
+          <select
+            aria-label="Filter student ledger by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#3b82f6] focus:outline-none"
+          >
+            <option value="">All Payment Statuses</option>
+            <option value="Paid">Paid</option>
+            <option value="Partial">Partial</option>
+            <option value="Unpaid">Unpaid</option>
+            <option value="No Invoices">No Invoices</option>
+          </select>
+        </div>
+
+        <DataTable
+          columns={ledgerCols}
+          rows={filteredStudents}
+          rowKey={(r) => r.studentId}
+          isLoading={loading}
+          error={apiError}
+          onRetry={() => void loadSummary()}
+          emptyTitle="No student calculation records"
+          emptyDescription="Once students are admitted and billed, their paid and due totals appear here."
+        />
+      </div>
     </DashboardLayout>
   );
 }

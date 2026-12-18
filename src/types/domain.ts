@@ -32,6 +32,9 @@ export interface SubjectDto {
 
 export interface StudentDto {
   id: string;
+  userId?: string | null;
+  portalUsername?: string | null;
+  hasPortalLogin?: boolean;
   admissionNo: string;
   firstName: string;
   lastName: string;
@@ -67,6 +70,10 @@ export interface LinkedChildSummaryDto {
 
 export interface EmployeeDto {
   id: string;
+  userId?: string | null;
+  portalUsername?: string | null;
+  portalRole?: 'teacher' | 'hr' | 'accountant' | null;
+  portalIsActive?: boolean | null;
   employeeCode: string;
   fullName: string;
   departmentName: string;
@@ -194,6 +201,49 @@ export interface ExpenseRecordDto {
   expenseDate: string;
   vendorName: string;
   paymentMethod: string;
+}
+
+export interface FinanceTotalsDto {
+  totalBilled: number;
+  totalCollected: number;
+  totalPending: number;
+  totalDiscounts: number;
+  totalExpenses: number;
+  netBalance: number;
+  totalInvoices: number;
+  paidInvoicesCount: number;
+  partialInvoicesCount: number;
+  unpaidInvoicesCount: number;
+  activeStudentCount: number;
+}
+
+export interface ExpenseCategorySummaryDto {
+  category: string;
+  totalAmount: number;
+  count: number;
+}
+
+export interface StudentFeeLedgerDto {
+  studentId: string;
+  admissionNo: string;
+  studentName: string;
+  className: string;
+  sectionName: string;
+  rollNo: string;
+  totalGross: number;
+  totalDiscount: number;
+  totalNet: number;
+  totalPaid: number;
+  totalDue: number;
+  invoiceCount: number;
+  status: 'Paid' | 'Partial' | 'Unpaid' | 'No Invoices';
+  lastPaymentDate: string | null;
+}
+
+export interface FinanceSummaryDto {
+  totals: FinanceTotalsDto;
+  expensesByCategory: ExpenseCategorySummaryDto[];
+  studentLedgers: StudentFeeLedgerDto[];
 }
 
 export interface LeaveRequestDto {

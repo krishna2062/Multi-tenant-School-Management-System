@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
+  AlertCircle,
   BarChart3,
   Bell,
   BookOpen,
@@ -11,15 +12,18 @@ import {
   ClipboardCheck,
   CreditCard,
   FileSpreadsheet,
+  KeyRound,
   NotebookPen,
   Pencil,
   Plus,
   RefreshCw,
   Trash2,
+  TrendingDown,
   Users,
   Wallet,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { StatCard } from '../../components/dashboard/StatCard';
 import { DataTable, type DataColumn } from '../../components/tables/DataTable';
 import { SearchBar } from '../../components/tables/SearchBar';
 import { EmptyState } from '../../components/common/StateViews';
@@ -46,12 +50,15 @@ import type {
   ClassRoomDto,
   EmployeeDto,
   ExaminationDto,
+  ExpenseRecordDto,
+  FinanceSummaryDto,
   HomeworkDto,
   NoticeDto,
   ParentDto,
   SectionDto,
   StudentDto,
   StudentFeeInvoiceDto,
+  StudentFeeLedgerDto,
   SubjectDto,
   TimetableSlotDto,
 } from '../../types/domain';
@@ -110,7 +117,75 @@ const employeeEditSchema = z.object({
   joiningDate: z.string().min(1, 'Joining date is required'),
   employmentType: z.enum(['Full-Time', 'Part-Time', 'Contract']),
   status: z.enum(['Active', 'OnLeave', 'Resigned', 'Terminated']),
+  portalRole: z.enum(['teacher', 'hr', 'accountant', '']).optional(),
 });
+
+const staffRegisterSchema = z
+  .object({
+    employeeCode: z.string().trim().min(2, 'Employee code is required'),
+    fullName: z.string().trim().min(2, 'Full name is required'),
+    departmentName: z.string().trim().min(2, 'Department is required'),
+    designation: z.string().trim().min(2, 'Designation / Role title is required'),
+    phone: z.string().trim().min(7, 'Phone is required'),
+    email: z.string().trim().email('Valid email is required'),
+    joiningDate: z.string().min(1, 'Joining date is required'),
+    employmentType: z.enum(['Full-Time', 'Part-Time', 'Contract']),
+    portalRoleChoice: z.enum(['hr', 'accountant', 'teacher', 'none']),
+    username: z.string().optional(),
+    password: z.string().optional(),
+    mustChangePassword: z.boolean(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.portalRoleChoice !== 'none') {
+      if (!data.username || data.username.trim().length < 3) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['username'],
+          message: 'Username must be at least 3 characters',
+        });
+      }
+      if (!data.password || data.password.length < 8) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['password'],
+          message: 'Password must be at least 8 characters',
+        });
+      }
+    }
+  });
+
+const staffPortalLoginSchema = z
+  .object({
+    role: z.enum(['hr', 'accountant', 'teacher']),
+    username: z.string().trim().min(3, 'Username must be at least 3 characters'),
+    password: z.string().optional(),
+    hasExistingLogin: z.boolean().optional(),
+    mustChangePassword: z.boolean(),
+  })
+  .superRefine((data, ctx) => {
+    if ((!data.hasExistingLogin || (data.password && data.password.length > 0)) && (!data.password || data.password.length < 8)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['password'],
+        message: 'Password must be at least 8 characters',
+      });
+    }
+  });
+
+const adminExpenseSchema = z.object({
+  category: z.string().trim().min(2, 'Category is required'),
+  title: z.string().trim().min(2, 'Expense title is required'),
+  amount: z.number({ message: 'Enter valid amount' }).positive('Amount must be positive'),
+  expenseDate: z.string().min(1, 'Expense date is required'),
+  vendorName: z.string().trim().min(2, 'Vendor / Payee is required'),
+  paymentMethod: z.enum(['Cash', 'Bank Transfer', 'Cheque']),
+});
+
+const STAFF_ROLE_LABELS: Record<'teacher' | 'hr' | 'accountant', string> = {
+  hr: 'HR Manager',
+  accountant: 'Accountant',
+  teacher: 'Teacher',
+};
 
 const timetableSchema = z.object({
   dayOfWeek: z.number().int().min(0).max(6),
@@ -439,6 +514,7 @@ export function AdminTeachersPage() {
   const [apiError, setApiError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<EmployeeDto | null>(null);
+  const [loginTarget, setLoginTarget] = useState<EmployeeDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EmployeeDto | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -459,6 +535,11 @@ export function AdminTeachersPage() {
 
   const editForm = useForm<z.infer<typeof employeeEditSchema>>({
     resolver: zodResolver(employeeEditSchema),
+  });
+
+  const loginForm = useForm<z.infer<typeof staffPortalLoginSchema>>({
+    resolver: zodResolver(staffPortalLoginSchema),
+    defaultValues: { role: 'teacher', mustChangePassword: true },
   });
 
   const loadTeachers = useCallback(async () => {
@@ -509,7 +590,7 @@ export function AdminTeachersPage() {
       pushToast({
         variant: 'success',
         title: 'Teacher & Login Provisioned',
-        description: `Teacher username "${values.username}" issued for ${values.fullName}.`,
+        description: `Teacher username "@${values.username}" issued for ${values.fullName}.`,
       });
       void loadTeachers();
     } catch (err) {
@@ -533,13 +614,53 @@ export function AdminTeachersPage() {
       joiningDate: e.joiningDate,
       employmentType: normalizeEmploymentType(e.employmentType),
       status: e.status,
+      portalRole: e.portalRole ?? '',
     });
+  };
+
+  const openLoginModal = (e: EmployeeDto) => {
+    setLoginTarget(e);
+    loginForm.reset({
+      role: e.portalRole ?? 'teacher',
+      username: e.portalUsername ?? e.employeeCode.toLowerCase().replace(/[^a-z0-9._-]/g, ''),
+      password: '',
+      hasExistingLogin: Boolean(e.userId),
+      mustChangePassword: true,
+    });
+  };
+
+  const onSaveLogin = async (values: z.infer<typeof staffPortalLoginSchema>) => {
+    if (!loginTarget) return;
+    try {
+      const res = await hrService.issueEmployeePortalLogin(loginTarget.id, {
+        username: values.username.trim(),
+        password: values.password ? values.password : undefined,
+        role: values.role,
+        mustChangePassword: values.mustChangePassword,
+      });
+      setLoginTarget(null);
+      pushToast({
+        variant: 'success',
+        title: loginTarget.userId ? 'Staff Login Updated' : 'Staff Login Issued',
+        description: `${STAFF_ROLE_LABELS[res.portalRole]} account "@${res.portalUsername}" saved.`,
+      });
+      void loadTeachers();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Credential Update Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
   };
 
   const onUpdateTeacher = async (values: z.infer<typeof employeeEditSchema>) => {
     if (!editTarget) return;
     try {
-      await hrService.updateEmployee(editTarget.id, values);
+      await hrService.updateEmployee(editTarget.id, {
+        ...values,
+        portalRole: values.portalRole ? values.portalRole : undefined,
+      });
       setEditTarget(null);
       pushToast({ variant: 'success', title: 'Teacher Updated' });
       void loadTeachers();
@@ -573,15 +694,36 @@ export function AdminTeachersPage() {
 
   const cols: DataColumn<EmployeeDto>[] = [
     { key: 'code', header: 'Code', render: (e) => <span className="font-mono text-xs">{e.employeeCode}</span> },
-    { key: 'name', header: 'Teacher Name', render: (e) => e.fullName },
+    { key: 'name', header: 'Name', render: (e) => <span className="font-medium text-slate-900">{e.fullName}</span> },
     { key: 'dept', header: 'Department', render: (e) => e.departmentName },
     { key: 'designation', header: 'Designation', render: (e) => e.designation },
+    {
+      key: 'login',
+      header: 'Role & Login',
+      render: (e) =>
+        e.portalUsername && e.portalRole ? (
+          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+            <span>{STAFF_ROLE_LABELS[e.portalRole]}</span>
+            <span className="font-mono text-[#0a3b54]">@{e.portalUsername}</span>
+          </span>
+        ) : (
+          <span className="text-xs text-slate-400">No Login</span>
+        ),
+    },
     { key: 'status', header: 'Status', render: (e) => e.status },
     {
       key: 'actions',
       header: 'Actions',
       render: (e) => (
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openLoginModal(e)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <KeyRound className="h-3 w-3" />
+            {e.userId ? 'Login' : 'Issue Login'}
+          </button>
           <button
             type="button"
             onClick={() => openEdit(e)}
@@ -620,7 +762,7 @@ export function AdminTeachersPage() {
       }
     >
       <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <SearchBar value={search} onChange={setSearch} placeholder="Search faculty..." />
+        <SearchBar value={search} onChange={setSearch} placeholder="Search faculty by code, name, or username..." />
       </div>
       <DataTable
         columns={cols}
@@ -737,6 +879,61 @@ export function AdminTeachersPage() {
             </button>
             <button type="submit" disabled={editForm.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
               Save Changes
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      <FormModal
+        isOpen={Boolean(loginTarget)}
+        onClose={() => setLoginTarget(null)}
+        title={loginTarget?.userId ? `Manage Portal Login: ${loginTarget.fullName}` : `Issue Portal Login: ${loginTarget?.fullName ?? ''}`}
+      >
+        <form onSubmit={loginForm.handleSubmit(onSaveLogin)} className="space-y-4">
+          <SelectField
+            id="tl-role"
+            label="Portal Role"
+            required
+            options={[
+              { value: 'teacher', label: 'Teacher' },
+              { value: 'hr', label: 'HR Manager' },
+              { value: 'accountant', label: 'Accountant' },
+            ]}
+            registration={loginForm.register('role')}
+            error={loginForm.formState.errors.role}
+          />
+          <FormField id="tl-user" label="Username" required registration={loginForm.register('username')} error={loginForm.formState.errors.username} />
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] text-slate-500">
+              {loginTarget?.userId ? 'Leave blank to keep existing password, or enter a new one.' : 'Minimum 8 characters required.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => loginForm.setValue('password', generateTempPassword(), { shouldValidate: true })}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3 w-3" />
+              Generate
+            </button>
+          </div>
+          <FormField
+            id="tl-pass"
+            label={loginTarget?.userId ? 'New Password (Optional)' : 'Temporary Password'}
+            type="text"
+            required={!loginTarget?.userId}
+            registration={loginForm.register('password')}
+            error={loginForm.formState.errors.password}
+          />
+          <label className="flex items-center gap-2 text-xs text-slate-700">
+            <input type="checkbox" {...loginForm.register('mustChangePassword')} className="h-4 w-4 rounded border-slate-300 accent-[#3b82f6]" />
+            <span>Require password change on next login</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setLoginTarget(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Cancel
+            </button>
+            <button type="submit" disabled={loginForm.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
+              Save Portal Login
             </button>
           </div>
         </form>
@@ -1550,14 +1747,21 @@ export function AdminHomeworkPage() {
 export function AdminFinancePage() {
   const { schoolSettings } = useAuth();
   const { toasts, pushToast, dismissToast } = useToastState();
+  const [activeTab, setActiveTab] = useState<'invoices' | 'ledger' | 'expenses'>('invoices');
   const [rows, setRows] = useState<StudentFeeInvoiceDto[]>([]);
   const [students, setStudents] = useState<StudentDto[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseRecordDto[]>([]);
+  const [summary, setSummary] = useState<FinanceSummaryDto | null>(null);
+  const [ledgerSearch, setLedgerSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [payTarget, setPayTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StudentFeeInvoiceDto | null>(null);
+  const [expenseModalOpen, setExpenseModalOpen] = useState(false);
+  const [editExpenseTarget, setEditExpenseTarget] = useState<ExpenseRecordDto | null>(null);
+  const [deleteExpenseTarget, setDeleteExpenseTarget] = useState<ExpenseRecordDto | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const createForm = useForm<z.infer<typeof createInvoiceSchema>>({
@@ -1571,19 +1775,27 @@ export function AdminFinancePage() {
     resolver: zodResolver(collectPaymentSchema),
     defaultValues: { paymentMethod: 'Cash' },
   });
+  const expenseForm = useForm<z.infer<typeof adminExpenseSchema>>({
+    resolver: zodResolver(adminExpenseSchema),
+    defaultValues: { paymentMethod: 'Cash' },
+  });
 
   const loadFinance = useCallback(async () => {
     setLoading(true);
     setApiError(null);
     try {
-      const [invRes, stuRes] = await Promise.all([
-        financeService.listInvoices({ page: 1, pageSize: 50 }),
+      const [invRes, stuRes, expRes, sumRes] = await Promise.all([
+        financeService.listInvoices({ page: 1, pageSize: 100 }),
         studentsService.listStudents({ page: 1, pageSize: 100 }),
+        financeService.listExpenses(),
+        financeService.getSummary(),
       ]);
       setRows(invRes.items);
       setStudents(stuRes.items);
+      setExpenses(expRes);
+      setSummary(sumRes);
     } catch (err) {
-      setApiError((err as { message?: string })?.message || 'Failed to load invoices.');
+      setApiError((err as { message?: string })?.message || 'Failed to load financial data.');
     } finally {
       setLoading(false);
     }
@@ -1631,6 +1843,31 @@ export function AdminFinancePage() {
       pushToast({
         variant: 'error',
         title: 'Update Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const onQuickStatusChange = async (
+    inv: StudentFeeInvoiceDto,
+    nextStatus: StudentFeeInvoiceDto['status'],
+  ) => {
+    if (nextStatus === inv.status) return;
+    try {
+      await financeService.updateInvoiceStatus(inv.id, nextStatus, {
+        recordPayment: nextStatus === 'Paid',
+        paymentMethod: 'Cash',
+      });
+      pushToast({
+        variant: 'success',
+        title: 'Invoice Status Updated',
+        description: `${inv.invoiceNo} marked ${nextStatus}.`,
+      });
+      void loadFinance();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Status Update Failed',
         description: (err as { message?: string })?.message,
       });
     }
@@ -1689,18 +1926,124 @@ export function AdminFinancePage() {
     }
   };
 
+  const openCreateExpense = () => {
+    setEditExpenseTarget(null);
+    expenseForm.reset({
+      title: '',
+      category: '',
+      vendorName: '',
+      amount: 0,
+      expenseDate: new Date().toISOString().slice(0, 10),
+      paymentMethod: 'Cash',
+    });
+    setExpenseModalOpen(true);
+  };
+
+  const openEditExpense = (exp: ExpenseRecordDto) => {
+    setEditExpenseTarget(exp);
+    const method = (['Cash', 'Bank Transfer', 'Cheque'].includes(exp.paymentMethod)
+      ? exp.paymentMethod
+      : 'Cash') as z.infer<typeof adminExpenseSchema>['paymentMethod'];
+    expenseForm.reset({
+      title: exp.title,
+      category: exp.category,
+      vendorName: exp.vendorName,
+      amount: exp.amount,
+      expenseDate: exp.expenseDate,
+      paymentMethod: method,
+    });
+    setExpenseModalOpen(true);
+  };
+
+  const onSaveExpense = async (values: z.infer<typeof adminExpenseSchema>) => {
+    try {
+      if (editExpenseTarget) {
+        await financeService.updateExpense(editExpenseTarget.id, values);
+        pushToast({ variant: 'success', title: 'Expense Updated' });
+      } else {
+        await financeService.createExpense(values);
+        pushToast({ variant: 'success', title: 'Expense Recorded' });
+      }
+      setExpenseModalOpen(false);
+      setEditExpenseTarget(null);
+      void loadFinance();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Expense Save Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const onDeleteExpense = async () => {
+    if (!deleteExpenseTarget) return;
+    setDeleting(true);
+    try {
+      await financeService.deleteExpense(deleteExpenseTarget.id);
+      setDeleteExpenseTarget(null);
+      pushToast({ variant: 'success', title: 'Expense Deleted' });
+      void loadFinance();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Delete Failed',
+        description: (err as { message?: string })?.message,
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const filteredLedgers = useMemo(() => {
+    const q = ledgerSearch.trim().toLowerCase();
+    const list = summary?.studentLedgers ?? [];
+    if (!q) return list;
+    return list.filter(
+      (s) =>
+        s.studentName.toLowerCase().includes(q) ||
+        s.admissionNo.toLowerCase().includes(q) ||
+        s.className.toLowerCase().includes(q),
+    );
+  }, [ledgerSearch, summary]);
+
   const cols: DataColumn<StudentFeeInvoiceDto>[] = [
     { key: 'inv', header: 'Invoice No', render: (i) => <span className="font-mono text-xs">{i.invoiceNo}</span> },
     { key: 'student', header: 'Student', render: (i) => `${i.studentName} (${i.admissionNo})` },
     { key: 'title', header: 'Title', render: (i) => i.title },
     { key: 'net', header: 'Net Amount', align: 'right', render: (i) => formatCurrency(i.netAmount, schoolSettings.currencyCode) },
+    { key: 'paid', header: 'Paid', align: 'right', render: (i) => formatCurrency(i.paidAmount, schoolSettings.currencyCode) },
     { key: 'balance', header: 'Balance', align: 'right', render: (i) => formatCurrency(i.balanceAmount, schoolSettings.currencyCode) },
-    { key: 'status', header: 'Status', render: (i) => i.status },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (i) => (
+        <select
+          aria-label={`Invoice status for ${i.invoiceNo}`}
+          value={i.status}
+          onChange={(e) => void onQuickStatusChange(i, e.target.value as StudentFeeInvoiceDto['status'])}
+          className={`rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium ${
+            i.status === 'Paid'
+              ? 'text-emerald-700'
+              : i.status === 'Partial'
+                ? 'text-amber-700'
+                : i.status === 'Void'
+                  ? 'text-slate-400'
+                  : 'text-rose-700'
+          }`}
+        >
+          <option value="Unpaid">Unpaid</option>
+          <option value="Partial">Partial</option>
+          <option value="Paid">Paid</option>
+          <option value="Void">Void</option>
+        </select>
+      ),
+    },
     {
       key: 'actions',
       header: 'Actions',
       render: (i) => (
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {i.balanceAmount > 0 && i.status !== 'Void' && (
             <button
               type="button"
@@ -1732,32 +2075,217 @@ export function AdminFinancePage() {
     },
   ];
 
+  const ledgerCols: DataColumn<StudentFeeLedgerDto>[] = [
+    { key: 'adm', header: 'Adm No', render: (s) => <span className="font-mono text-xs">{s.admissionNo}</span> },
+    { key: 'name', header: 'Student', render: (s) => <span className="font-medium text-slate-900">{s.studentName}</span> },
+    { key: 'class', header: 'Class', render: (s) => `${s.className} · ${s.sectionName}` },
+    { key: 'net', header: 'Total Billed', align: 'right', render: (s) => formatCurrency(s.totalNet, schoolSettings.currencyCode) },
+    { key: 'paid', header: 'Paid', align: 'right', render: (s) => <span className="font-medium text-emerald-700">{formatCurrency(s.totalPaid, schoolSettings.currencyCode)}</span> },
+    { key: 'due', header: 'Balance Due', align: 'right', render: (s) => <span className={s.totalDue > 0 ? 'font-semibold text-rose-700' : 'text-slate-600'}>{formatCurrency(s.totalDue, schoolSettings.currencyCode)}</span> },
+    { key: 'last', header: 'Last Payment', render: (s) => (s.lastPaymentDate ? formatDateShort(s.lastPaymentDate) : '—') },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (s) => (
+        <span
+          className={`inline-flex rounded-md px-2 py-0.5 text-xs font-semibold ${
+            s.status === 'Paid'
+              ? 'bg-emerald-50 text-emerald-700'
+              : s.status === 'Partial'
+                ? 'bg-amber-50 text-amber-700'
+                : s.status === 'Unpaid'
+                  ? 'bg-rose-50 text-rose-700'
+                  : 'bg-slate-100 text-slate-500'
+          }`}
+        >
+          {s.status}
+        </span>
+      ),
+    },
+  ];
+
+  const expenseCols: DataColumn<ExpenseRecordDto>[] = [
+    { key: 'no', header: 'Expense No', render: (e) => <span className="font-mono text-xs">{e.expenseNo}</span> },
+    { key: 'title', header: 'Title', render: (e) => e.title },
+    { key: 'cat', header: 'Category', render: (e) => e.category },
+    { key: 'vendor', header: 'Vendor / Payee', render: (e) => e.vendorName },
+    { key: 'amt', header: 'Amount', align: 'right', render: (e) => formatCurrency(e.amount, schoolSettings.currencyCode) },
+    { key: 'date', header: 'Date', render: (e) => formatDateShort(e.expenseDate) },
+    {
+      key: 'actions',
+      header: 'Actions',
+      render: (e) => (
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openEditExpense(e)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Pencil className="h-3 w-3" />
+            Edit
+          </button>
+          <button
+            type="button"
+            onClick={() => setDeleteExpenseTarget(e)}
+            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+          >
+            <Trash2 className="h-3 w-3" />
+            Delete
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  const totals = summary?.totals;
+
   return (
     <DashboardLayout
       expectedRole="admin"
       title="Fees & Financial Oversight"
-      subtitle="Monitor fee invoices, payment receipts, pending dues, and expense ledgers"
+      subtitle="School-wide fee calculations, student payment ledgers, expense tracking, and status updates"
       actions={
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] whitespace-nowrap shrink-0"
-        >
-          <Plus className="h-4 w-4" />
-          Generate Invoice
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openCreateExpense}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Record Expense
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4" />
+            Generate Invoice
+          </button>
+        </div>
       }
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        error={apiError}
-        onRetry={() => void loadFinance()}
-        emptyTitle="No fee invoices generated"
-        emptyDescription="Invoices generated from fee structures and collected receipts will appear here."
-      />
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <StatCard
+          label="Total Billed"
+          value={formatCurrency(totals?.totalBilled, schoolSettings.currencyCode)}
+          helperText={`${totals?.totalInvoices ?? 0} active invoices`}
+          icon={<CreditCard className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Total Collected"
+          value={formatCurrency(totals?.totalCollected, schoolSettings.currencyCode)}
+          helperText={`${totals?.paidInvoicesCount ?? 0} paid invoices`}
+          icon={<Wallet className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Pending Dues"
+          value={formatCurrency(totals?.totalPending, schoolSettings.currencyCode)}
+          helperText={`${(totals?.unpaidInvoicesCount ?? 0) + (totals?.partialInvoicesCount ?? 0)} open invoices`}
+          icon={<AlertCircle className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Total Expenses"
+          value={formatCurrency(totals?.totalExpenses, schoolSettings.currencyCode)}
+          helperText={`${expenses.length} vouchers`}
+          icon={<TrendingDown className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Net Balance"
+          value={formatCurrency(totals?.netBalance, schoolSettings.currencyCode)}
+          helperText="Collected minus expenses"
+          icon={<BarChart3 className="h-5 w-5" />}
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+        {[
+          { key: 'invoices', label: `Fee Invoices (${rows.length})` },
+          { key: 'ledger', label: `Student Fee Calculation (${summary?.studentLedgers.length ?? 0})` },
+          { key: 'expenses', label: `Expenses & Breakdown (${expenses.length})` },
+        ].map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => setActiveTab(tab.key as typeof activeTab)}
+            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+              activeTab === tab.key
+                ? 'bg-[#0a3b54] text-white'
+                : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'invoices' && (
+        <DataTable
+          columns={cols}
+          rows={rows}
+          rowKey={(r) => r.id}
+          isLoading={loading}
+          error={apiError}
+          onRetry={() => void loadFinance()}
+          emptyTitle="No fee invoices generated"
+          emptyDescription="Invoices generated from fee structures and collected receipts will appear here."
+        />
+      )}
+
+      {activeTab === 'ledger' && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <SearchBar
+              value={ledgerSearch}
+              onChange={setLedgerSearch}
+              placeholder="Search student name, admission no, or class..."
+            />
+          </div>
+          <DataTable
+            columns={ledgerCols}
+            rows={filteredLedgers}
+            rowKey={(r) => r.studentId}
+            isLoading={loading}
+            error={apiError}
+            onRetry={() => void loadFinance()}
+            emptyTitle="No student fee calculations found"
+            emptyDescription="Admit students and generate fee invoices to view per-student payment calculations."
+          />
+        </div>
+      )}
+
+      {activeTab === 'expenses' && (
+        <div className="space-y-4">
+          {summary && summary.expensesByCategory.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Where School Expenses Occurred (Category Breakdown)
+              </h3>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {summary.expensesByCategory.map((cat) => (
+                  <div key={cat.category} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-xs font-semibold text-slate-800">{cat.category}</p>
+                    <p className="mt-1 text-base font-bold text-[#0a3b54]">
+                      {formatCurrency(cat.totalAmount, schoolSettings.currencyCode)}
+                    </p>
+                    <p className="text-[11px] text-slate-500">{cat.count} expense voucher(s)</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <DataTable
+            columns={expenseCols}
+            rows={expenses}
+            rowKey={(r) => r.id}
+            isLoading={loading}
+            error={apiError}
+            onRetry={() => void loadFinance()}
+            emptyTitle="No expense vouchers recorded"
+            emptyDescription="Record school expenses to track where money was spent."
+          />
+        </div>
+      )}
 
       <FormModal isOpen={createOpen} onClose={() => setCreateOpen(false)} title="Generate Student Fee Invoice">
         <form onSubmit={createForm.handleSubmit(onCreateInvoice)} className="space-y-4">
@@ -1846,6 +2374,45 @@ export function AdminFinancePage() {
         </form>
       </FormModal>
 
+      <FormModal
+        isOpen={expenseModalOpen}
+        onClose={() => {
+          setExpenseModalOpen(false);
+          setEditExpenseTarget(null);
+        }}
+        title={editExpenseTarget ? `Edit Expense ${editExpenseTarget.expenseNo}` : 'Record School Expense'}
+      >
+        <form onSubmit={expenseForm.handleSubmit(onSaveExpense)} className="space-y-4">
+          <FormField id="aexp-title" label="Expense Title" required placeholder="e.g. Monthly Staff Salary / Bus Fuel / Lab Supplies" registration={expenseForm.register('title')} error={expenseForm.formState.errors.title} />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField id="aexp-cat" label="Category" required placeholder="e.g. Salary, Utilities, Maintenance, Supplies" registration={expenseForm.register('category')} error={expenseForm.formState.errors.category} />
+            <FormField id="aexp-vendor" label="Vendor / Payee" required registration={expenseForm.register('vendorName')} error={expenseForm.formState.errors.vendorName} />
+            <FormField id="aexp-amt" label="Amount" type="number" step="0.01" required registration={expenseForm.register('amount', { valueAsNumber: true })} error={expenseForm.formState.errors.amount} />
+            <DatePickerField id="aexp-date" label="Expense Date" required registration={expenseForm.register('expenseDate')} error={expenseForm.formState.errors.expenseDate} />
+          </div>
+          <SelectField
+            id="aexp-method"
+            label="Payment Method"
+            required
+            options={[
+              { value: 'Cash', label: 'Cash' },
+              { value: 'Bank Transfer', label: 'Bank Transfer' },
+              { value: 'Cheque', label: 'Cheque' },
+            ]}
+            registration={expenseForm.register('paymentMethod')}
+            error={expenseForm.formState.errors.paymentMethod}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setExpenseModalOpen(false)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Cancel
+            </button>
+            <button type="submit" disabled={expenseForm.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
+              {editExpenseTarget ? 'Save Changes' : 'Save Expense'}
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
       <ConfirmationDialog
         isOpen={Boolean(deleteTarget)}
         variant="danger"
@@ -1855,6 +2422,16 @@ export function AdminFinancePage() {
         isLoading={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void onDelete()}
+      />
+      <ConfirmationDialog
+        isOpen={Boolean(deleteExpenseTarget)}
+        variant="danger"
+        title={`Delete expense "${deleteExpenseTarget?.title ?? ''}"?`}
+        description="This permanently removes the expense voucher from the financial ledger."
+        confirmLabel="Delete"
+        isLoading={deleting}
+        onCancel={() => setDeleteExpenseTarget(null)}
+        onConfirm={() => void onDeleteExpense()}
       />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
@@ -2104,17 +2681,38 @@ export function AdminReportsPage() {
 export function AdminHrPage() {
   const { toasts, pushToast, dismissToast } = useToastState();
   const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
   const debouncedSearch = useDebounce(search, 300);
   const [rows, setRows] = useState<EmployeeDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<EmployeeDto | null>(null);
+  const [loginTarget, setLoginTarget] = useState<EmployeeDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EmployeeDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const createForm = useForm<z.infer<typeof staffRegisterSchema>>({
+    resolver: zodResolver(staffRegisterSchema),
+    defaultValues: {
+      departmentName: 'Human Resources',
+      designation: 'HR Manager',
+      employmentType: 'Full-Time',
+      portalRoleChoice: 'hr',
+      mustChangePassword: true,
+    },
+  });
 
   const editForm = useForm<z.infer<typeof employeeEditSchema>>({
     resolver: zodResolver(employeeEditSchema),
   });
+
+  const loginForm = useForm<z.infer<typeof staffPortalLoginSchema>>({
+    resolver: zodResolver(staffPortalLoginSchema),
+    defaultValues: { role: 'hr', mustChangePassword: true },
+  });
+
+  const portalRoleChoice = createForm.watch('portalRoleChoice');
 
   const loadEmployees = useCallback(async () => {
     setLoading(true);
@@ -2124,6 +2722,7 @@ export function AdminHrPage() {
         page: 1,
         pageSize: 50,
         search: debouncedSearch || undefined,
+        role: roleFilter || undefined,
       });
       setRows(res.items);
     } catch (err) {
@@ -2132,11 +2731,88 @@ export function AdminHrPage() {
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch]);
+  }, [debouncedSearch, roleFilter]);
 
   useEffect(() => {
     void loadEmployees();
   }, [loadEmployees]);
+
+  const openCreateModal = () => {
+    createForm.reset({
+      employeeCode: '',
+      fullName: '',
+      departmentName: 'Human Resources',
+      designation: 'HR Manager',
+      phone: '',
+      email: '',
+      joiningDate: new Date().toISOString().slice(0, 10),
+      employmentType: 'Full-Time',
+      portalRoleChoice: 'hr',
+      username: '',
+      password: '',
+      mustChangePassword: true,
+    });
+    setCreateOpen(true);
+  };
+
+  const handleRoleChoiceChange = (nextRole: 'hr' | 'accountant' | 'teacher' | 'none') => {
+    if (nextRole === 'hr') {
+      createForm.setValue('departmentName', 'Human Resources');
+      createForm.setValue('designation', 'HR Manager');
+    } else if (nextRole === 'accountant') {
+      createForm.setValue('departmentName', 'Accounts & Finance');
+      createForm.setValue('designation', 'Accountant');
+    } else if (nextRole === 'teacher') {
+      createForm.setValue('departmentName', 'Academics');
+      createForm.setValue('designation', 'Teacher');
+    } else {
+      createForm.setValue('departmentName', 'Administration');
+      createForm.setValue('designation', 'Office Staff');
+    }
+  };
+
+  const onCreateStaff = async (values: z.infer<typeof staffRegisterSchema>) => {
+    try {
+      await hrService.createEmployee({
+        employeeCode: values.employeeCode,
+        fullName: values.fullName,
+        departmentName: values.departmentName,
+        designation: values.designation,
+        phone: values.phone,
+        email: values.email,
+        joiningDate: values.joiningDate,
+        employmentType: values.employmentType,
+        portalLogin:
+          values.portalRoleChoice !== 'none'
+            ? {
+                username: values.username!.trim(),
+                password: values.password!,
+                role: values.portalRoleChoice,
+                mustChangePassword: values.mustChangePassword,
+              }
+            : undefined,
+      });
+      setCreateOpen(false);
+      pushToast({
+        variant: 'success',
+        title:
+          values.portalRoleChoice !== 'none'
+            ? `${STAFF_ROLE_LABELS[values.portalRoleChoice]} & Login Created`
+            : 'Staff Profile Created',
+        description:
+          values.portalRoleChoice !== 'none'
+            ? `${values.fullName} can log in with username "@${values.username}".`
+            : `${values.fullName} added to the staff directory.`,
+      });
+      void loadEmployees();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Staff Registration Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
 
   const openEdit = (e: EmployeeDto) => {
     setEditTarget(e);
@@ -2150,13 +2826,17 @@ export function AdminHrPage() {
       joiningDate: e.joiningDate,
       employmentType: normalizeEmploymentType(e.employmentType),
       status: e.status,
+      portalRole: e.portalRole ?? '',
     });
   };
 
   const onUpdate = async (values: z.infer<typeof employeeEditSchema>) => {
     if (!editTarget) return;
     try {
-      await hrService.updateEmployee(editTarget.id, values);
+      await hrService.updateEmployee(editTarget.id, {
+        ...values,
+        portalRole: values.portalRole ? values.portalRole : undefined,
+      });
       setEditTarget(null);
       pushToast({ variant: 'success', title: 'Staff Profile Updated' });
       void loadEmployees();
@@ -2164,6 +2844,42 @@ export function AdminHrPage() {
       pushToast({
         variant: 'error',
         title: 'Update Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const openLoginModal = (e: EmployeeDto) => {
+    setLoginTarget(e);
+    loginForm.reset({
+      role: e.portalRole ?? 'hr',
+      username: e.portalUsername ?? e.employeeCode.toLowerCase().replace(/[^a-z0-9._-]/g, ''),
+      password: '',
+      hasExistingLogin: Boolean(e.userId),
+      mustChangePassword: true,
+    });
+  };
+
+  const onSaveLogin = async (values: z.infer<typeof staffPortalLoginSchema>) => {
+    if (!loginTarget) return;
+    try {
+      const res = await hrService.issueEmployeePortalLogin(loginTarget.id, {
+        username: values.username.trim(),
+        password: values.password ? values.password : undefined,
+        role: values.role,
+        mustChangePassword: values.mustChangePassword,
+      });
+      setLoginTarget(null);
+      pushToast({
+        variant: 'success',
+        title: loginTarget.userId ? 'Staff Login Updated' : 'Staff Login Issued',
+        description: `${STAFF_ROLE_LABELS[res.portalRole]} username "@${res.portalUsername}" saved.`,
+      });
+      void loadEmployees();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Login Save Failed',
         description: (err as { message?: string })?.message,
       });
     }
@@ -2190,15 +2906,36 @@ export function AdminHrPage() {
 
   const cols: DataColumn<EmployeeDto>[] = [
     { key: 'code', header: 'Emp Code', render: (e) => <span className="font-mono text-xs">{e.employeeCode}</span> },
-    { key: 'name', header: 'Staff Name', render: (e) => e.fullName },
+    { key: 'name', header: 'Staff Name', render: (e) => <span className="font-medium text-slate-900">{e.fullName}</span> },
     { key: 'dept', header: 'Department', render: (e) => e.departmentName },
     { key: 'desig', header: 'Designation', render: (e) => e.designation },
+    {
+      key: 'role',
+      header: 'Role & Portal Login',
+      render: (e) =>
+        e.portalUsername && e.portalRole ? (
+          <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+            <span>{STAFF_ROLE_LABELS[e.portalRole]}</span>
+            <span className="font-mono text-[#0a3b54]">@{e.portalUsername}</span>
+          </span>
+        ) : (
+          <span className="text-xs text-slate-400">Staff Only (No Login)</span>
+        ),
+    },
     { key: 'status', header: 'Status', render: (e) => e.status },
     {
       key: 'actions',
       header: 'Actions',
       render: (e) => (
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openLoginModal(e)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <KeyRound className="h-3 w-3" />
+            {e.userId ? 'Login / Role' : 'Issue Login'}
+          </button>
           <button
             type="button"
             onClick={() => openEdit(e)}
@@ -2223,12 +2960,39 @@ export function AdminHrPage() {
   return (
     <DashboardLayout
       expectedRole="admin"
-      title="Staff & HR Oversight"
-      subtitle="School-wide employee directory, departments, and leave approvals"
+      title="Staff, HR & Accountant Management"
+      subtitle="Add staff, HR managers, accountants, and teachers with role-based usernames & passwords"
+      actions={
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] whitespace-nowrap shrink-0"
+        >
+          <Plus className="h-4 w-4" />
+          Add Staff / HR &amp; Issue Login
+        </button>
+      }
     >
-      <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <SearchBar value={search} onChange={setSearch} placeholder="Search employee code, name, or department..." />
+      <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
+        <SearchBar
+          value={search}
+          onChange={setSearch}
+          placeholder="Search employee code, name, department, designation, or username..."
+        />
+        <select
+          aria-label="Filter by staff portal role"
+          value={roleFilter}
+          onChange={(e) => setRoleFilter(e.target.value)}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#3b82f6] focus:outline-none"
+        >
+          <option value="">All Staff Roles</option>
+          <option value="hr">HR Managers (hr)</option>
+          <option value="accountant">Accountants (accountant)</option>
+          <option value="teacher">Teachers (teacher)</option>
+          <option value="none">General Staff (No Login)</option>
+        </select>
       </div>
+
       <DataTable
         columns={cols}
         rows={rows}
@@ -2237,10 +3001,183 @@ export function AdminHrPage() {
         error={apiError}
         onRetry={() => void loadEmployees()}
         emptyTitle="No staff profiles recorded"
-        emptyDescription="Employees onboarded via HR Management will appear here."
+        emptyDescription="Click 'Add Staff / HR & Issue Login' to add HR Managers, Accountants, Teachers, or general school staff."
+        emptyAction={
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="rounded-lg bg-[#0a3b54] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0f4b6b]"
+          >
+            Add First Staff / HR
+          </button>
+        }
       />
 
-      <FormModal isOpen={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={`Edit Staff: ${editTarget?.fullName ?? ''}`} maxWidthClass="max-w-2xl">
+      <FormModal
+        isOpen={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Add Staff / HR / Accountant & Issue Login"
+        subtitle="Select the staff portal role and create username & password credentials for login"
+        maxWidthClass="max-w-2xl"
+      >
+        <form onSubmit={createForm.handleSubmit(onCreateStaff)} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <SelectField
+              id="chr-portalRole"
+              label="Staff Role / Portal Access"
+              required
+              options={[
+                { value: 'hr', label: 'HR Manager (HR Portal Login)' },
+                { value: 'accountant', label: 'Accountant (Finance Portal Login)' },
+                { value: 'teacher', label: 'Teacher (Teacher Portal Login)' },
+                { value: 'none', label: 'General Staff (No Portal Login)' },
+              ]}
+              registration={createForm.register('portalRoleChoice', {
+                onChange: (e) =>
+                  handleRoleChoiceChange(
+                    e.target.value as 'hr' | 'accountant' | 'teacher' | 'none',
+                  ),
+              })}
+              error={createForm.formState.errors.portalRoleChoice}
+            />
+            <FormField
+              id="chr-code"
+              label="Employee Code"
+              required
+              placeholder="e.g. HR-001 or ACC-001"
+              registration={createForm.register('employeeCode')}
+              error={createForm.formState.errors.employeeCode}
+            />
+            <FormField
+              id="chr-name"
+              label="Full Name"
+              required
+              registration={createForm.register('fullName')}
+              error={createForm.formState.errors.fullName}
+            />
+            <FormField
+              id="chr-dept"
+              label="Department"
+              required
+              registration={createForm.register('departmentName')}
+              error={createForm.formState.errors.departmentName}
+            />
+            <FormField
+              id="chr-desig"
+              label="Designation (e.g. HR Officer, Accountant, Receptionist, Librarian)"
+              required
+              registration={createForm.register('designation')}
+              error={createForm.formState.errors.designation}
+            />
+            <FormField
+              id="chr-phone"
+              label="Phone"
+              required
+              registration={createForm.register('phone')}
+              error={createForm.formState.errors.phone}
+            />
+            <FormField
+              id="chr-email"
+              label="Email"
+              type="email"
+              required
+              registration={createForm.register('email')}
+              error={createForm.formState.errors.email}
+            />
+            <DatePickerField
+              id="chr-join"
+              label="Joining Date"
+              required
+              registration={createForm.register('joiningDate')}
+              error={createForm.formState.errors.joiningDate}
+            />
+            <SelectField
+              id="chr-type"
+              label="Employment Type"
+              required
+              options={[
+                { value: 'Full-Time', label: 'Full-Time' },
+                { value: 'Part-Time', label: 'Part-Time' },
+                { value: 'Contract', label: 'Contract' },
+              ]}
+              registration={createForm.register('employmentType')}
+              error={createForm.formState.errors.employmentType}
+            />
+          </div>
+
+          {portalRoleChoice !== 'none' && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-800">
+                  {STAFF_ROLE_LABELS[portalRoleChoice]} Login Credentials
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    createForm.setValue('password', generateTempPassword(), {
+                      shouldValidate: true,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Generate Password
+                </button>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <FormField
+                  id="chr-username"
+                  label="Login Username"
+                  required
+                  placeholder={`e.g. ${portalRoleChoice}_staff1`}
+                  registration={createForm.register('username')}
+                  error={createForm.formState.errors.username}
+                />
+                <FormField
+                  id="chr-password"
+                  label="Temporary Password"
+                  type="text"
+                  required
+                  registration={createForm.register('password')}
+                  error={createForm.formState.errors.password}
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  {...createForm.register('mustChangePassword')}
+                  className="h-4 w-4 rounded border-slate-300 accent-[#3b82f6]"
+                />
+                <span>Require staff member to change password on first login</span>
+              </label>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+            <button
+              type="button"
+              onClick={() => setCreateOpen(false)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={createForm.formState.isSubmitting}
+              className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] disabled:opacity-60"
+            >
+              {portalRoleChoice !== 'none' ? 'Save Staff & Issue Login' : 'Save Staff Profile'}
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      <FormModal
+        isOpen={Boolean(editTarget)}
+        onClose={() => setEditTarget(null)}
+        title={`Edit Staff: ${editTarget?.fullName ?? ''}`}
+        maxWidthClass="max-w-2xl"
+      >
         <form onSubmit={editForm.handleSubmit(onUpdate)} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField id="ahr-code" label="Employee Code" required registration={editForm.register('employeeCode')} error={editForm.formState.errors.employeeCode} />
@@ -2275,6 +3212,19 @@ export function AdminHrPage() {
               registration={editForm.register('status')}
               error={editForm.formState.errors.status}
             />
+            {editTarget?.userId && (
+              <SelectField
+                id="ahr-prole"
+                label="Portal Role"
+                options={[
+                  { value: 'hr', label: 'HR Manager' },
+                  { value: 'accountant', label: 'Accountant' },
+                  { value: 'teacher', label: 'Teacher' },
+                ]}
+                registration={editForm.register('portalRole')}
+                error={editForm.formState.errors.portalRole}
+              />
+            )}
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setEditTarget(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
@@ -2287,11 +3237,68 @@ export function AdminHrPage() {
         </form>
       </FormModal>
 
+      <FormModal
+        isOpen={Boolean(loginTarget)}
+        onClose={() => setLoginTarget(null)}
+        title={loginTarget?.userId ? `Manage Login & Role: ${loginTarget.fullName}` : `Issue Staff Portal Login: ${loginTarget?.fullName ?? ''}`}
+      >
+        <form onSubmit={loginForm.handleSubmit(onSaveLogin)} className="space-y-4">
+          <SelectField
+            id="sl-role"
+            label="Portal Role"
+            required
+            options={[
+              { value: 'hr', label: 'HR Manager (HR Portal)' },
+              { value: 'accountant', label: 'Accountant (Finance Portal)' },
+              { value: 'teacher', label: 'Teacher (Teacher Portal)' },
+            ]}
+            registration={loginForm.register('role')}
+            error={loginForm.formState.errors.role}
+          />
+          <FormField id="sl-user" label="Username" required registration={loginForm.register('username')} error={loginForm.formState.errors.username} />
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] text-slate-500">
+              {loginTarget?.userId
+                ? 'Leave password blank to keep current password, or enter a new password to reset.'
+                : 'Minimum 8 characters required.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => loginForm.setValue('password', generateTempPassword(), { shouldValidate: true })}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3 w-3" />
+              Generate
+            </button>
+          </div>
+          <FormField
+            id="sl-pass"
+            label={loginTarget?.userId ? 'New Password (Optional)' : 'Temporary Password'}
+            type="text"
+            required={!loginTarget?.userId}
+            registration={loginForm.register('password')}
+            error={loginForm.formState.errors.password}
+          />
+          <label className="flex items-center gap-2 text-xs text-slate-700">
+            <input type="checkbox" {...loginForm.register('mustChangePassword')} className="h-4 w-4 rounded border-slate-300 accent-[#3b82f6]" />
+            <span>Require password change on next login</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setLoginTarget(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Cancel
+            </button>
+            <button type="submit" disabled={loginForm.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
+              Save Portal Login
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
       <ConfirmationDialog
         isOpen={Boolean(deleteTarget)}
         variant="danger"
         title={`Delete staff "${deleteTarget?.fullName ?? ''}"?`}
-        description="This removes the employee profile from the school directory."
+        description="This removes the employee profile and any linked portal login."
         confirmLabel="Delete"
         isLoading={deleting}
         onCancel={() => setDeleteTarget(null)}

@@ -38,7 +38,7 @@ studentsRouter.get(
       params.push(`%${search}%`);
       const p = `$${params.length}`;
       conditions.push(
-        `(s."AdmissionNo" ILIKE ${p} OR s."FirstName" ILIKE ${p} OR s."LastName" ILIKE ${p})`,
+        `(s."AdmissionNo" ILIKE ${p} OR s."FirstName" ILIKE ${p} OR s."LastName" ILIKE ${p} OR s."GuardianName" ILIKE ${p} OR s."RollNo" ILIKE ${p})`,
       );
     }
     if (className) {
@@ -62,6 +62,8 @@ studentsRouter.get(
 
     const rows = await query<{
       Id: string;
+      UserId: string | null;
+      PortalUsername: string | null;
       AdmissionNo: string;
       FirstName: string;
       LastName: string;
@@ -74,12 +76,14 @@ studentsRouter.get(
       GuardianPhone: string;
       Status: string;
     }>(
-      `SELECT s."Id", s."AdmissionNo", s."FirstName", s."LastName", s."Gender",
+      `SELECT s."Id", s."UserId", u."Username" AS "PortalUsername",
+              s."AdmissionNo", s."FirstName", s."LastName", s."Gender",
               s."DateOfBirth", c."Name" AS "ClassName", sec."Name" AS "SectionName",
               s."RollNo", s."GuardianName", s."GuardianPhone", s."Status"
          FROM students s
          JOIN class_rooms c ON c."Id" = s."ClassRoomId"
          JOIN sections sec ON sec."Id" = s."SectionId"
+         LEFT JOIN app_users u ON u."Id" = s."UserId"
          ${whereClause}
          ORDER BY s."CreatedAtUtc" DESC
          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -89,6 +93,9 @@ studentsRouter.get(
     res.json({
       items: rows.map((s) => ({
         id: s.Id,
+        userId: s.UserId,
+        portalUsername: s.PortalUsername,
+        hasPortalLogin: Boolean(s.UserId && s.PortalUsername),
         admissionNo: s.AdmissionNo,
         firstName: s.FirstName,
         lastName: s.LastName,
@@ -175,9 +182,14 @@ studentsRouter.post(
       }
 
       let studentUserId: string | null = null;
+      let studentPortalUsername: string | null = null;
       const stLogin = body.studentPortalLogin;
       if (stLogin?.username && String(stLogin.username).trim()) {
         const sUsername = String(stLogin.username).trim();
+        const sPassword = String(stLogin.password ?? '');
+        if (sPassword.length < 8) {
+          throw new HttpError(400, 'Student password must be at least 8 characters.', 'WEAK_PASSWORD');
+        }
         const norm = sUsername.toUpperCase();
         const existingUser = await queryOne<{ Id: string }>(
           'SELECT "Id" FROM app_users WHERE "NormalizedUsername" = $1 LIMIT 1',
@@ -192,7 +204,8 @@ studentsRouter.post(
           );
         }
         studentUserId = crypto.randomUUID();
-        const sHash = await hashPassword(String(stLogin.password ?? ''));
+        studentPortalUsername = sUsername;
+        const sHash = await hashPassword(sPassword);
         await query(
           `INSERT INTO app_users (
             "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName",
@@ -241,6 +254,10 @@ studentsRouter.post(
       const pLogin = body.parentPortalLogin;
       if (pLogin?.username && String(pLogin.username).trim()) {
         const pUsername = String(pLogin.username).trim();
+        const pPassword = String(pLogin.password ?? '');
+        if (pPassword.length < 8) {
+          throw new HttpError(400, 'Parent password must be at least 8 characters.', 'WEAK_PASSWORD');
+        }
         const normP = pUsername.toUpperCase();
         const existingP = await queryOne<{ Id: string }>(
           'SELECT "Id" FROM app_users WHERE "NormalizedUsername" = $1 LIMIT 1',
@@ -258,7 +275,7 @@ studentsRouter.post(
         const pEmail = String(
           pLogin.email || guardianEmail || `${pUsername}@parent.local`,
         ).trim();
-        const pHash = await hashPassword(String(pLogin.password ?? ''));
+        const pHash = await hashPassword(pPassword);
 
         await query(
           `INSERT INTO app_users (
@@ -296,11 +313,51 @@ studentsRouter.post(
         );
       }
 
-      return { className: cls.Name, sectionName: sec.Name };
+      const initInv = body.initialInvoice;
+      if (initInv && Number(initInv.grossAmount) > 0) {
+        const gross = Number(initInv.grossAmount) || 0;
+        const discount = Math.max(0, Number(initInv.discountAmount) || 0);
+        const net = Math.max(0, gross - discount);
+        const invTitle = String(initInv.title ?? 'Admission & Tuition Fee').trim() || 'Admission & Tuition Fee';
+        const dueDate = String(initInv.dueDate ?? now.toISOString().slice(0, 10)).trim();
+        const invoiceNo = `INV-${now.toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 9999)}`;
+        await query(
+          `INSERT INTO student_fee_invoices (
+            "Id", "SchoolId", "InvoiceNo", "StudentId", "Title", "DueDate",
+            "GrossAmount", "DiscountAmount", "NetAmount", "PaidAmount", "BalanceAmount",
+            "Status", "CreatedAtUtc"
+          ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,0,$9,$10,$11)`,
+          [
+            crypto.randomUUID(),
+            schoolId,
+            invoiceNo,
+            studentId,
+            invTitle,
+            dueDate,
+            gross,
+            discount,
+            net,
+            net === 0 ? 'Paid' : 'Unpaid',
+            now,
+          ],
+          client,
+        );
+      }
+
+      return {
+        className: cls.Name,
+        sectionName: sec.Name,
+        userId: studentUserId,
+        portalUsername: studentPortalUsername,
+        hasPortalLogin: Boolean(studentUserId),
+      };
     });
 
     res.json({
       id: studentId,
+      userId: result.userId,
+      portalUsername: result.portalUsername,
+      hasPortalLogin: result.hasPortalLogin,
       admissionNo,
       firstName,
       lastName,
@@ -324,8 +381,8 @@ studentsRouter.put(
     const studentId = assertUuid(req.params.studentId, 'studentId');
     const body = req.body ?? {};
 
-    const existing = await queryOne<{ Id: string; Status: string }>(
-      'SELECT "Id", "Status" FROM students WHERE "Id" = $1 AND "SchoolId" = $2',
+    const existing = await queryOne<{ Id: string; UserId: string | null; Status: string }>(
+      'SELECT "Id", "UserId", "Status" FROM students WHERE "Id" = $1 AND "SchoolId" = $2',
       [studentId, schoolId],
     );
     if (!existing) {
@@ -417,11 +474,27 @@ studentsRouter.put(
         client,
       );
 
-      return { className: cls.Name, sectionName: sec.Name };
+      let portalUsername: string | null = null;
+      if (existing.UserId) {
+        const linked = await queryOne<{ Username: string }>(
+          `UPDATE app_users
+              SET "FullName" = $1, "UpdatedAtUtc" = $2
+            WHERE "Id" = $3 AND "SchoolId" = $4
+            RETURNING "Username"`,
+          [`${firstName} ${lastName}`, now, existing.UserId, schoolId],
+          client,
+        );
+        portalUsername = linked?.Username ?? null;
+      }
+
+      return { className: cls.Name, sectionName: sec.Name, portalUsername };
     });
 
     res.json({
       id: studentId,
+      userId: existing.UserId,
+      portalUsername: result.portalUsername,
+      hasPortalLogin: Boolean(existing.UserId),
       admissionNo,
       firstName,
       lastName,
@@ -437,6 +510,134 @@ studentsRouter.put(
   }),
 );
 
+studentsRouter.patch(
+  '/:studentId/status',
+  requireRoles('admin'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const studentId = assertUuid(req.params.studentId, 'studentId');
+    const status = String(req.body?.status ?? '').trim();
+    if (!['Active', 'Transferred', 'Graduated', 'Archived'].includes(status)) {
+      throw new HttpError(400, 'Invalid student status.', 'VALIDATION_ERROR');
+    }
+
+    const updated = await queryOne<{ Id: string }>(
+      'UPDATE students SET "Status" = $1, "UpdatedAtUtc" = $2 WHERE "Id" = $3 AND "SchoolId" = $4 RETURNING "Id"',
+      [status, new Date(), studentId, schoolId],
+    );
+    if (!updated) {
+      throw new HttpError(404, 'Student record not found.', 'NOT_FOUND');
+    }
+    res.json({ id: studentId, status });
+  }),
+);
+
+studentsRouter.post(
+  '/:studentId/portal-login',
+  requireRoles('admin'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const studentId = assertUuid(req.params.studentId, 'studentId');
+    const username = String(req.body?.username ?? '').trim();
+    const password = String(req.body?.password ?? '');
+    const email = String(req.body?.email ?? '').trim();
+    const mustChangePassword =
+      req.body?.mustChangePassword !== undefined ? Boolean(req.body.mustChangePassword) : true;
+
+    if (!username || username.length < 3) {
+      throw new HttpError(400, 'Username must be at least 3 characters.', 'VALIDATION_ERROR');
+    }
+    if (password.length < 8) {
+      throw new HttpError(400, 'Password must be at least 8 characters.', 'WEAK_PASSWORD');
+    }
+
+    const student = await queryOne<{
+      Id: string;
+      UserId: string | null;
+      FirstName: string;
+      LastName: string;
+    }>(
+      'SELECT "Id", "UserId", "FirstName", "LastName" FROM students WHERE "Id" = $1 AND "SchoolId" = $2',
+      [studentId, schoolId],
+    );
+    if (!student) {
+      throw new HttpError(404, 'Student record not found.', 'NOT_FOUND');
+    }
+
+    const norm = username.toUpperCase();
+    const now = new Date();
+    const hash = await hashPassword(password);
+    const actor = req.currentUser!;
+
+    const finalUserId = await withTransaction(async (client) => {
+      if (student.UserId) {
+        const dup = await queryOne<{ Id: string }>(
+          'SELECT "Id" FROM app_users WHERE "Id" <> $1 AND "NormalizedUsername" = $2 LIMIT 1',
+          [student.UserId, norm],
+          client,
+        );
+        if (dup) {
+          throw new HttpError(409, `Username '${username}' already exists.`, 'DUPLICATE_USERNAME');
+        }
+        await query(
+          `UPDATE app_users
+              SET "Username" = $1, "NormalizedUsername" = $2,
+                  "Email" = COALESCE(NULLIF($3, ''), "Email"),
+                  "PasswordHash" = $4, "MustChangePassword" = $5,
+                  "IsActive" = true, "UpdatedAtUtc" = $6
+            WHERE "Id" = $7 AND "SchoolId" = $8`,
+          [username, norm, email, hash, mustChangePassword, now, student.UserId, schoolId],
+          client,
+        );
+        return student.UserId;
+      }
+
+      const dup = await queryOne<{ Id: string }>(
+        'SELECT "Id" FROM app_users WHERE "NormalizedUsername" = $1 LIMIT 1',
+        [norm],
+        client,
+      );
+      if (dup) {
+        throw new HttpError(409, `Username '${username}' already exists.`, 'DUPLICATE_USERNAME');
+      }
+
+      const newUserId = crypto.randomUUID();
+      await query(
+        `INSERT INTO app_users (
+          "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName",
+          "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedByUserId", "CreatedAtUtc"
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,'Student',true,$8,$9,$10)`,
+        [
+          newUserId,
+          schoolId,
+          username,
+          norm,
+          email || `${username}@student.local`,
+          `${student.FirstName} ${student.LastName}`,
+          hash,
+          mustChangePassword,
+          actor.userId,
+          now,
+        ],
+        client,
+      );
+      await query(
+        'UPDATE students SET "UserId" = $1, "UpdatedAtUtc" = $2 WHERE "Id" = $3 AND "SchoolId" = $4',
+        [newUserId, now, studentId, schoolId],
+        client,
+      );
+      return newUserId;
+    });
+
+    res.json({
+      studentId,
+      userId: finalUserId,
+      username,
+      role: 'student',
+    });
+  }),
+);
+
 studentsRouter.delete(
   '/:studentId',
   requireRoles('admin'),
@@ -444,8 +645,8 @@ studentsRouter.delete(
     const schoolId = requireSchoolId(req);
     const studentId = assertUuid(req.params.studentId, 'studentId');
 
-    const existing = await queryOne<{ Id: string }>(
-      'SELECT "Id" FROM students WHERE "Id" = $1 AND "SchoolId" = $2',
+    const existing = await queryOne<{ Id: string; UserId: string | null }>(
+      'SELECT "Id", "UserId" FROM students WHERE "Id" = $1 AND "SchoolId" = $2',
       [studentId, schoolId],
     );
     if (!existing) {
@@ -483,6 +684,13 @@ studentsRouter.delete(
         [studentId, schoolId],
         client,
       );
+      if (existing.UserId) {
+        await query(
+          `DELETE FROM app_users WHERE "Id" = $1 AND "SchoolId" = $2 AND "Role" = 'Student'`,
+          [existing.UserId, schoolId],
+          client,
+        );
+      }
     });
 
     res.status(204).send();

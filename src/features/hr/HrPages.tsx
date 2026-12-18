@@ -49,7 +49,40 @@ function normalizeEmploymentType(val: string): 'Full-Time' | 'Part-Time' | 'Cont
   return 'Full-Time';
 }
 
-const employeeSchema = z.object({
+const employeeSchema = z
+  .object({
+    employeeCode: z.string().trim().min(2, 'Employee code is required'),
+    fullName: z.string().trim().min(2, 'Full name is required'),
+    departmentName: z.string().trim().min(2, 'Department is required'),
+    designation: z.string().trim().min(2, 'Designation is required'),
+    phone: z.string().trim().min(7, 'Phone is required'),
+    email: z.string().trim().email('Valid email is required'),
+    joiningDate: z.string().min(1, 'Joining date is required'),
+    employmentType: z.enum(['Full-Time', 'Part-Time', 'Contract']),
+    portalRoleChoice: z.enum(['none', 'teacher', 'hr', 'accountant']),
+    username: z.string().optional(),
+    password: z.string().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.portalRoleChoice !== 'none') {
+      if (!data.username || data.username.trim().length < 3) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['username'],
+          message: 'Username must be at least 3 characters',
+        });
+      }
+      if (!data.password || data.password.length < 8) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['password'],
+          message: 'Password must be at least 8 characters',
+        });
+      }
+    }
+  });
+
+const editEmployeeSchema = z.object({
   employeeCode: z.string().trim().min(2, 'Employee code is required'),
   fullName: z.string().trim().min(2, 'Full name is required'),
   departmentName: z.string().trim().min(2, 'Department is required'),
@@ -58,11 +91,14 @@ const employeeSchema = z.object({
   email: z.string().trim().email('Valid email is required'),
   joiningDate: z.string().min(1, 'Joining date is required'),
   employmentType: z.enum(['Full-Time', 'Part-Time', 'Contract']),
-});
-
-const editEmployeeSchema = employeeSchema.extend({
   status: z.enum(['Active', 'OnLeave', 'Resigned', 'Terminated']),
 });
+
+const HR_ROLE_LABELS: Record<'teacher' | 'hr' | 'accountant', string> = {
+  hr: 'HR Manager',
+  accountant: 'Accountant',
+  teacher: 'Teacher',
+};
 
 const noticeSchema = z.object({
   title: z.string().trim().min(3, 'Title is required'),
@@ -124,6 +160,7 @@ export function HrDashboardPage() {
 export function HrStaffDirectoryPage() {
   const { toasts, pushToast, dismissToast } = useToastState();
   const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
   const debouncedSearch = useDebounce(search, 300);
   const [modalOpen, setModalOpen] = useState(false);
   const [rows, setRows] = useState<EmployeeDto[]>([]);
@@ -137,11 +174,14 @@ export function HrStaffDirectoryPage() {
     register,
     handleSubmit,
     reset,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<z.infer<typeof employeeSchema>>({
     resolver: zodResolver(employeeSchema),
-    defaultValues: { employmentType: 'Full-Time' },
+    defaultValues: { employmentType: 'Full-Time', portalRoleChoice: 'none' },
   });
+
+  const portalRoleChoice = watch('portalRoleChoice');
 
   const editForm = useForm<z.infer<typeof editEmployeeSchema>>({
     resolver: zodResolver(editEmployeeSchema),
@@ -155,6 +195,7 @@ export function HrStaffDirectoryPage() {
         page: 1,
         pageSize: 50,
         search: debouncedSearch || undefined,
+        role: roleFilter || undefined,
       });
       setRows(res.items);
     } catch (err) {
@@ -163,7 +204,7 @@ export function HrStaffDirectoryPage() {
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch]);
+  }, [debouncedSearch, roleFilter]);
 
   useEffect(() => {
     void loadEmployees();
@@ -171,10 +212,31 @@ export function HrStaffDirectoryPage() {
 
   const onCreate = async (values: z.infer<typeof employeeSchema>) => {
     try {
-      await hrService.createEmployee(values);
+      await hrService.createEmployee({
+        employeeCode: values.employeeCode,
+        fullName: values.fullName,
+        departmentName: values.departmentName,
+        designation: values.designation,
+        phone: values.phone,
+        email: values.email,
+        joiningDate: values.joiningDate,
+        employmentType: values.employmentType,
+        portalLogin:
+          values.portalRoleChoice !== 'none'
+            ? {
+                username: values.username!.trim(),
+                password: values.password!,
+                role: values.portalRoleChoice,
+                mustChangePassword: true,
+              }
+            : undefined,
+      });
       setModalOpen(false);
-      reset({ employmentType: 'Full-Time' });
-      pushToast({ variant: 'success', title: 'Employee Registered' });
+      reset({ employmentType: 'Full-Time', portalRoleChoice: 'none' });
+      pushToast({
+        variant: 'success',
+        title: values.portalRoleChoice !== 'none' ? 'Employee & Login Registered' : 'Employee Registered',
+      });
       void loadEmployees();
     } catch (err) {
       pushToast({
@@ -240,6 +302,19 @@ export function HrStaffDirectoryPage() {
     { key: 'name', header: 'Full Name', render: (e) => e.fullName },
     { key: 'dept', header: 'Department', render: (e) => e.departmentName },
     { key: 'desig', header: 'Designation', render: (e) => e.designation },
+    {
+      key: 'role',
+      header: 'Portal Role & Login',
+      render: (e) =>
+        e.portalUsername && e.portalRole ? (
+          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+            <span>{HR_ROLE_LABELS[e.portalRole]}</span>
+            <span className="font-mono text-[#0a3b54]">@{e.portalUsername}</span>
+          </span>
+        ) : (
+          <span className="text-xs text-slate-400">Staff Only</span>
+        ),
+    },
     { key: 'joined', header: 'Joined', render: (e) => formatDateShort(e.joiningDate) },
     { key: 'status', header: 'Status', render: (e) => e.status },
     {
@@ -272,7 +347,7 @@ export function HrStaffDirectoryPage() {
     <DashboardLayout
       expectedRole="hr"
       title="Staff Directory"
-      subtitle="Onboard employees, manage designations, and track employment status"
+      subtitle="Onboard employees, assign staff roles, and track employment status"
       actions={
         <button
           type="button"
@@ -284,8 +359,20 @@ export function HrStaffDirectoryPage() {
         </button>
       }
     >
-      <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <SearchBar value={search} onChange={setSearch} placeholder="Search employee code, name, or department..." />
+      <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
+        <SearchBar value={search} onChange={setSearch} placeholder="Search employee code, name, department, or username..." />
+        <select
+          aria-label="Filter employees by role"
+          value={roleFilter}
+          onChange={(e) => setRoleFilter(e.target.value)}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#3b82f6] focus:outline-none"
+        >
+          <option value="">All Roles</option>
+          <option value="teacher">Teacher</option>
+          <option value="hr">HR Manager</option>
+          <option value="accountant">Accountant</option>
+          <option value="none">General Staff (No Login)</option>
+        </select>
       </div>
       <DataTable
         columns={cols}
@@ -321,6 +408,28 @@ export function HrStaffDirectoryPage() {
               error={errors.employmentType}
             />
           </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
+            <SelectField
+              id="emp-prole"
+              label="Optional Portal Login Role"
+              options={[
+                { value: 'none', label: 'No Portal Login (Staff Record Only)' },
+                { value: 'teacher', label: 'Teacher Portal Login' },
+                { value: 'hr', label: 'HR Manager Portal Login' },
+                { value: 'accountant', label: 'Accountant Portal Login' },
+              ]}
+              registration={register('portalRoleChoice')}
+              error={errors.portalRoleChoice}
+            />
+            {portalRoleChoice !== 'none' && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <FormField id="emp-uname" label="Login Username" required registration={register('username')} error={errors.username} />
+                <FormField id="emp-pass" label="Temporary Password" type="text" required registration={register('password')} error={errors.password} />
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
               Cancel
