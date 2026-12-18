@@ -2,7 +2,12 @@ import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import type { ApiError } from '../types/common';
 
 function resolveApiBaseUrl(): string {
-  const raw = import.meta.env.VITE_API_BASE_URL?.trim().replace(/^=+/, '').trim();
+  const stripQuotes = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  const rawEnv = import.meta.env.VITE_API_BASE_URL;
+  if (typeof rawEnv !== 'string') return '/api/v1';
+
+  let raw = stripQuotes(rawEnv).replace(/^(?:VITE_API_BASE_URL)?\s*=+\s*/i, '');
+  raw = stripQuotes(raw);
   if (!raw) return '/api/v1';
 
   const isLocalDotNetDefault =
@@ -15,8 +20,24 @@ function resolveApiBaseUrl(): string {
     return '/api/v1';
   }
 
-  if (raw.startsWith('/') || /^https?:\/\//i.test(raw)) {
-    return raw;
+  if (raw.startsWith('/')) {
+    return raw.replace(/\/+$/, '') || '/api/v1';
+  }
+
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      if (
+        typeof window !== 'undefined' &&
+        parsed.origin === window.location.origin &&
+        (parsed.pathname === '' || parsed.pathname === '/')
+      ) {
+        return '/api/v1';
+      }
+      return parsed.toString().replace(/\/+$/, '');
+    } catch {
+      return '/api/v1';
+    }
   }
 
   return '/api/v1';

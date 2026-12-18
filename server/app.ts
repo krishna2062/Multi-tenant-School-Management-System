@@ -1,6 +1,6 @@
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { ensureBootstrapped, queryOne } from './db.ts';
+import { DbConfigError, ensureBootstrapped, queryOne } from './db.ts';
 import {
   academicsRouter,
   attendanceRouter,
@@ -70,6 +70,14 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    if (err instanceof DbConfigError) {
+      res.status(err.status).json({
+        code: err.code,
+        message: err.message,
+      });
+      return;
+    }
+
     const pgCode = (err as { code?: string })?.code;
     if (pgCode === '23505') {
       res.status(409).json({
@@ -91,6 +99,24 @@ export function createApiApp(): express.Express {
         code: 'DB_NETWORK_UNREACHABLE',
         message:
           'Database network unreachable. On IPv4-only serverless hosts like Vercel, configure DATABASE_URL with your Supabase Session/Transaction Pooler URI (pooler.supabase.com).',
+      });
+      return;
+    }
+    if (pgCode === 'ENOTFOUND' || pgCode === 'ECONNREFUSED' || pgCode === 'ETIMEDOUT') {
+      console.error('[DB Connectivity Error]', pgCode);
+      res.status(503).json({
+        code: 'DB_CONNECTION_FAILED',
+        message:
+          'Could not connect to the PostgreSQL host. Verify DATABASE_URL in Vercel uses your Supabase Pooler connection string.',
+      });
+      return;
+    }
+    if (pgCode === '28P01') {
+      console.error('[DB Auth Error]', pgCode);
+      res.status(503).json({
+        code: 'DB_AUTH_FAILED',
+        message:
+          'Database authentication failed. Verify the Supabase database username and password in DATABASE_URL.',
       });
       return;
     }

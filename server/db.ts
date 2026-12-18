@@ -1,40 +1,61 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { Pool, type PoolClient, type QueryResultRow } from 'pg';
-import { DATABASE_URL, SEED_SUPERADMIN } from './config.ts';
-
-if (!DATABASE_URL) {
-  throw new Error(
-    'Database connection string is not configured. Set DATABASE_URL or ConnectionStrings__DefaultConnection.',
-  );
-}
-
-const isLocalHost =
-  DATABASE_URL.includes('@localhost') ||
-  DATABASE_URL.includes('@127.0.0.1');
+import { PG_CONFIG, SEED_SUPERADMIN } from './config.ts';
 
 const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 
-export const pool = new Pool({
-  connectionString: DATABASE_URL,
-  ssl: isLocalHost ? false : { rejectUnauthorized: false },
-  max: isServerless ? 3 : 10,
-  idleTimeoutMillis: isServerless ? 10000 : 20000,
-  connectionTimeoutMillis: 25000,
-  keepAlive: true,
-  keepAliveInitialDelayMillis: 10000,
-});
+let poolInstance: Pool | null = null;
 
-pool.on('error', (err) => {
-  console.error('[PG Pool Error]', err instanceof Error ? err.message : err);
-});
+export class DbConfigError extends Error {
+  status = 503;
+  code = 'DB_NOT_CONFIGURED';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'DbConfigError';
+  }
+}
+
+export function getPool(): Pool {
+  if (poolInstance) return poolInstance;
+
+  if (!PG_CONFIG) {
+    throw new DbConfigError(
+      'Database connection is not configured. Set DATABASE_URL (Supabase PostgreSQL Pooler URI) in your deployment environment variables.',
+    );
+  }
+
+  // Pass discrete connection fields directly so pg never runs `new URL(connectionString)`
+  // and handles unencoded special characters (e.g. '#', '@', '?') in Supabase passwords cleanly.
+  const createdPool = new Pool({
+    host: PG_CONFIG.host,
+    port: PG_CONFIG.port,
+    database: PG_CONFIG.database,
+    user: PG_CONFIG.user,
+    password: PG_CONFIG.password,
+    ssl: PG_CONFIG.ssl,
+    max: isServerless ? 3 : 10,
+    idleTimeoutMillis: isServerless ? 10000 : 20000,
+    connectionTimeoutMillis: 25000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10000,
+  });
+
+  createdPool.on('error', (err) => {
+    console.error('[PG Pool Error]', err instanceof Error ? err.message : err);
+  });
+
+  poolInstance = createdPool;
+  return poolInstance;
+}
 
 export async function query<T extends QueryResultRow = QueryResultRow>(
   sql: string,
   params: unknown[] = [],
   client?: PoolClient,
 ): Promise<T[]> {
-  const executor = client ?? pool;
+  const executor = client ?? getPool();
   const result = await executor.query<T>(sql, params);
   return result.rows;
 }
@@ -51,7 +72,7 @@ export async function queryOne<T extends QueryResultRow = QueryResultRow>(
 export async function withTransaction<T>(
   fn: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
-  const client = await pool.connect();
+  const client = await getPool().connect();
   try {
     await client.query('BEGIN');
     const res = await fn(client);
