@@ -1,0 +1,589 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import { Bell, BookOpen, ClipboardCheck, Plus, Users, Wallet } from 'lucide-react';
+import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { StatCard } from '../../components/dashboard/StatCard';
+import { DataTable, type DataColumn } from '../../components/tables/DataTable';
+import { FormModal } from '../../components/common/FormModal';
+import { EmptyState } from '../../components/common/StateViews';
+import { ToastContainer } from '../../components/common/ToastContainer';
+import { DatePickerField, FormField, SelectField, TextareaField } from '../../components/forms/FormFields';
+import { useToastState } from '../../hooks/useToast';
+import { formatCount, formatCurrency, formatDateShort, formatPercent } from '../../lib/formatters';
+import { academicsService } from '../../services/academicsService';
+import { attendanceService } from '../../services/attendanceService';
+import { examsService } from '../../services/examsService';
+import { financeService } from '../../services/financeService';
+import { hrService } from '../../services/hrService';
+import { noticesService } from '../../services/noticesService';
+import { studentsService } from '../../services/studentsService';
+import type {
+  AttendanceRecordDto,
+  ExamResultDto,
+  HomeworkDto,
+  LeaveRequestDto,
+  LinkedChildSummaryDto,
+  NoticeDto,
+  PaymentRecordDto,
+  TimetableSlotDto,
+} from '../../types/domain';
+import { useAuth } from '../auth/AuthContext';
+
+const parentLeaveSchema = z.object({
+  studentId: z.string().min(1, 'Select child'),
+  leaveType: z.string().trim().min(2, 'Leave type is required'),
+  fromDate: z.string().min(1, 'From date is required'),
+  toDate: z.string().min(1, 'To date is required'),
+  reason: z.string().trim().min(4, 'Reason is required'),
+});
+
+export function ParentDashboardPage() {
+  const { schoolSettings } = useAuth();
+  const [children, setChildren] = useState<LinkedChildSummaryDto[]>([]);
+  const [selectedChildId, setSelectedChildId] = useState<string>('');
+  const [noticeCount, setNoticeCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    void studentsService
+      .listLinkedChildren()
+      .then((list) => {
+        setChildren(list);
+        if (list[0]) setSelectedChildId(list[0].studentId);
+      })
+      .catch(() => setChildren([]));
+
+    void noticesService
+      .listNotices()
+      .then((list) => setNoticeCount(list.length))
+      .catch(() => setNoticeCount(null));
+  }, []);
+
+  const selectedChild = children.find((c) => c.studentId === selectedChildId) ?? null;
+
+  return (
+    <DashboardLayout
+      expectedRole="parent"
+      title="Parent Portal"
+      subtitle="Verified linked children, attendance, academic progress, and fee status"
+      actions={
+        children.length > 0 ? (
+          <select
+            aria-label="Select linked child"
+            value={selectedChildId}
+            onChange={(e) => setSelectedChildId(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800"
+          >
+            {children.map((c) => (
+              <option key={c.studentId} value={c.studentId}>
+                {c.fullName} ({c.className} · {c.sectionName})
+              </option>
+            ))}
+          </select>
+        ) : null
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          label="Linked Children"
+          value={formatCount(children.length)}
+          helperText="Verified guardian relationships"
+          icon={<Users className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Child Attendance"
+          value={formatPercent(selectedChild?.attendanceRate)}
+          helperText="Selected student average"
+          icon={<ClipboardCheck className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Pending Fee Balance"
+          value={formatCurrency(selectedChild?.pendingFeeAmount ?? null, schoolSettings.currencyCode)}
+          helperText="Across linked invoices"
+          icon={<Wallet className="h-5 w-5" />}
+        />
+        <StatCard
+          label="School Notices"
+          value={formatCount(noticeCount)}
+          helperText="Announcements & alerts"
+          icon={<Bell className="h-5 w-5" />}
+        />
+      </div>
+
+      {children.length === 0 ? (
+        <EmptyState
+          icon={<Users className="h-5 w-5" />}
+          title="No linked children loaded"
+          description="Students linked to your parent account by School Administration appear here automatically."
+        />
+      ) : (
+        <div className="rounded-xl border border-slate-200 bg-white p-5">
+          <h3 className="text-sm font-semibold text-slate-900 mb-3">Linked Children Summary</h3>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {children.map((child) => (
+              <div key={child.studentId} className="rounded-lg border border-slate-200 p-4 space-y-1">
+                <p className="text-sm font-semibold text-slate-900">{child.fullName}</p>
+                <p className="text-xs text-slate-500">
+                  {child.className} · {child.sectionName} (Roll {child.rollNo})
+                </p>
+                <p className="text-xs text-slate-600 pt-1">
+                  Pending Fee: <span className="font-semibold">{formatCurrency(child.pendingFeeAmount, schoolSettings.currencyCode)}</span>
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </DashboardLayout>
+  );
+}
+
+export function ParentChildrenPage() {
+  const [rows, setRows] = useState<LinkedChildSummaryDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const loadChildren = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setRows(await studentsService.listLinkedChildren());
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load linked children.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadChildren();
+  }, [loadChildren]);
+
+  const cols: DataColumn<LinkedChildSummaryDto>[] = [
+    { key: 'adm', header: 'Admission No', render: (c) => c.admissionNo },
+    { key: 'name', header: 'Student Name', render: (c) => c.fullName },
+    { key: 'class', header: 'Class / Section', render: (c) => `${c.className} · ${c.sectionName}` },
+    { key: 'roll', header: 'Roll No', align: 'right', render: (c) => c.rollNo },
+    { key: 'att', header: 'Attendance', align: 'right', render: (c) => formatPercent(c.attendanceRate) },
+  ];
+  return (
+    <DashboardLayout
+      expectedRole="parent"
+      title="Linked Children"
+      subtitle="Verified students associated with your guardian account"
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.studentId}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadChildren()}
+        emptyTitle="No linked children found"
+        emptyDescription="Contact School Administration to verify and link your child's admission record."
+      />
+    </DashboardLayout>
+  );
+}
+
+export function ParentAcademicsPage() {
+  const [children, setChildren] = useState<LinkedChildSummaryDto[]>([]);
+  const [selectedChildId, setSelectedChildId] = useState('');
+  const [rows, setRows] = useState<TimetableSlotDto[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    void studentsService.listLinkedChildren().then((list) => {
+      setChildren(list);
+      if (list[0]) setSelectedChildId(list[0].studentId);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!selectedChildId) return;
+    setLoading(true);
+    void academicsService
+      .listTimetable({ studentId: selectedChildId })
+      .then(setRows)
+      .catch(() => setRows([]))
+      .finally(() => setLoading(false));
+  }, [selectedChildId]);
+
+  const cols: DataColumn<TimetableSlotDto>[] = [
+    { key: 'day', header: 'Day', render: (t) => t.dayLabel },
+    { key: 'time', header: 'Time', render: (t) => `${t.startTime} - ${t.endTime}` },
+    { key: 'subject', header: 'Subject', render: (t) => t.subjectName },
+    { key: 'teacher', header: 'Teacher', render: (t) => t.teacherName },
+    { key: 'room', header: 'Room', render: (t) => t.roomNo },
+  ];
+
+  return (
+    <DashboardLayout
+      expectedRole="parent"
+      title="Child Academics & Routine"
+      subtitle="Subjects, teachers, and weekly timetable for your linked child"
+      actions={
+        children.length > 0 ? (
+          <select
+            value={selectedChildId}
+            onChange={(e) => setSelectedChildId(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800"
+          >
+            {children.map((c) => (
+              <option key={c.studentId} value={c.studentId}>
+                {c.fullName}
+              </option>
+            ))}
+          </select>
+        ) : null
+      }
+    >
+      {children.length === 0 ? (
+        <EmptyState
+          icon={<BookOpen className="h-5 w-5" />}
+          title="No child academic profile loaded"
+          description="Select a linked child once student-parent relationships are stored in PostgreSQL."
+        />
+      ) : (
+        <DataTable
+          columns={cols}
+          rows={rows}
+          rowKey={(r) => r.id}
+          isLoading={loading}
+          emptyTitle="No routine slots configured"
+          emptyDescription="Weekly class timetable for the selected child will appear here."
+        />
+      )}
+    </DashboardLayout>
+  );
+}
+
+export function ParentAttendancePage() {
+  const [rows, setRows] = useState<AttendanceRecordDto[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setLoading(true);
+    void studentsService
+      .listLinkedChildren()
+      .then(async (children) => {
+        if (children.length === 0) return [];
+        const all = await Promise.all(
+          children.map((c) => attendanceService.listStudentAttendance({ studentId: c.studentId })),
+        );
+        return all.flat();
+      })
+      .then(setRows)
+      .catch(() => setRows([]))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const cols: DataColumn<AttendanceRecordDto>[] = [
+    { key: 'student', header: 'Child', render: (a) => a.studentName },
+    { key: 'date', header: 'Date', render: (a) => formatDateShort(a.attendanceDate) },
+    { key: 'status', header: 'Status', render: (a) => a.status },
+    { key: 'remarks', header: 'Remarks', render: (a) => a.remarks || '—' },
+  ];
+  return (
+    <DashboardLayout
+      expectedRole="parent"
+      title="Child Attendance Overview"
+      subtitle="Daily attendance history for your linked children"
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        emptyTitle="No attendance entries"
+        emptyDescription="Attendance records for your linked children will appear here."
+      />
+    </DashboardLayout>
+  );
+}
+
+export function ParentHomeworkPage() {
+  const [rows, setRows] = useState<HomeworkDto[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setLoading(true);
+    void studentsService
+      .listLinkedChildren()
+      .then(async (children) => {
+        if (children.length === 0) return [];
+        const all = await Promise.all(
+          children.map((c) => academicsService.listHomework({ studentId: c.studentId })),
+        );
+        return all.flat();
+      })
+      .then(setRows)
+      .catch(() => setRows([]))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const cols: DataColumn<HomeworkDto>[] = [
+    { key: 'title', header: 'Homework', render: (h) => h.title },
+    { key: 'class', header: 'Class', render: (h) => `${h.className} · ${h.sectionName}` },
+    { key: 'subject', header: 'Subject', render: (h) => h.subjectName },
+    { key: 'due', header: 'Due Date', render: (h) => formatDateShort(h.dueDate) },
+  ];
+  return (
+    <DashboardLayout
+      expectedRole="parent"
+      title="Child Homework"
+      subtitle="Active assignments for your linked children's classes"
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        emptyTitle="No homework listed"
+        emptyDescription="Homework assigned to your linked children's classes will appear here."
+      />
+    </DashboardLayout>
+  );
+}
+
+export function ParentResultsPage() {
+  const [rows, setRows] = useState<ExamResultDto[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setLoading(true);
+    void studentsService
+      .listLinkedChildren()
+      .then(async (children) => {
+        if (children.length === 0) return [];
+        const all = await Promise.all(
+          children.map((c) => examsService.listResults({ studentId: c.studentId })),
+        );
+        return all.flat();
+      })
+      .then(setRows)
+      .catch(() => setRows([]))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const cols: DataColumn<ExamResultDto>[] = [
+    { key: 'student', header: 'Child', render: (r) => r.studentName },
+    { key: 'exam', header: 'Examination', render: (r) => r.examinationName },
+    { key: 'pct', header: 'Percentage', align: 'right', render: (r) => `${r.percentage.toFixed(1)}%` },
+    { key: 'grade', header: 'Grade', render: (r) => r.grade },
+    { key: 'status', header: 'Result', render: (r) => r.passStatus },
+  ];
+  return (
+    <DashboardLayout
+      expectedRole="parent"
+      title="Published Results & Marks"
+      subtitle="Official exam results published for your linked children"
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        emptyTitle="No published results"
+        emptyDescription="Published examination results for your linked children will appear here."
+      />
+    </DashboardLayout>
+  );
+}
+
+export function ParentFeesPage() {
+  const { schoolSettings } = useAuth();
+  const [rows, setRows] = useState<PaymentRecordDto[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setLoading(true);
+    void studentsService
+      .listLinkedChildren()
+      .then(async (children) => {
+        if (children.length === 0) return [];
+        const all = await Promise.all(
+          children.map((c) => financeService.listPayments({ studentId: c.studentId })),
+        );
+        return all.flat();
+      })
+      .then(setRows)
+      .catch(() => setRows([]))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const cols: DataColumn<PaymentRecordDto>[] = [
+    { key: 'receipt', header: 'Receipt No', render: (p) => <span className="font-mono text-xs">{p.receiptNo}</span> },
+    { key: 'student', header: 'Child', render: (p) => p.studentName },
+    { key: 'amount', header: 'Paid Amount', align: 'right', render: (p) => formatCurrency(p.amount, schoolSettings.currencyCode) },
+    { key: 'date', header: 'Payment Date', render: (p) => formatDateShort(p.paidAt) },
+  ];
+  return (
+    <DashboardLayout
+      expectedRole="parent"
+      title="Fees & Payment History"
+      subtitle="Pending invoices and verified payment receipts for your linked children"
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        emptyTitle="No fee payments recorded"
+        emptyDescription="Receipts and pending invoices for your linked children will appear here."
+      />
+    </DashboardLayout>
+  );
+}
+
+export function ParentLeavesPage() {
+  const { toasts, pushToast, dismissToast } = useToastState();
+  const [rows, setRows] = useState<LeaveRequestDto[]>([]);
+  const [children, setChildren] = useState<LinkedChildSummaryDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+
+  const form = useForm<z.infer<typeof parentLeaveSchema>>({
+    resolver: zodResolver(parentLeaveSchema),
+    defaultValues: { leaveType: 'Sick Leave' },
+  });
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [leaves, kids] = await Promise.all([
+        hrService.listLeaveRequests({ scope: 'Student' }),
+        studentsService.listLinkedChildren(),
+      ]);
+      setRows(leaves);
+      setChildren(kids);
+    } catch {
+      setRows([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const onSubmitLeave = async (values: z.infer<typeof parentLeaveSchema>) => {
+    try {
+      await hrService.submitLeaveRequest(values);
+      setModalOpen(false);
+      form.reset({ leaveType: 'Sick Leave' });
+      pushToast({ variant: 'success', title: 'Leave Request Submitted' });
+      void loadData();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Submission Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const cols: DataColumn<LeaveRequestDto>[] = [
+    { key: 'child', header: 'Requester', render: (l) => l.requesterName },
+    { key: 'type', header: 'Type', render: (l) => l.leaveType },
+    { key: 'dates', header: 'Dates', render: (l) => `${formatDateShort(l.fromDate)} – ${formatDateShort(l.toDate)}` },
+    { key: 'status', header: 'Status', render: (l) => l.status },
+  ];
+  return (
+    <DashboardLayout
+      expectedRole="parent"
+      title="Student Leave Requests"
+      subtitle="Submit and monitor leave requests for your linked children"
+      actions={
+        children.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => {
+              form.reset({ studentId: children[0]?.studentId ?? '', leaveType: 'Sick Leave', fromDate: '', toDate: '', reason: '' });
+              setModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
+          >
+            <Plus className="h-4 w-4" />
+            Submit Child Leave
+          </button>
+        ) : null
+      }
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        emptyTitle="No leave requests"
+        emptyDescription="Leave requests submitted for your linked children will appear here."
+      />
+
+      <FormModal isOpen={modalOpen} onClose={() => setModalOpen(false)} title="Submit Child Leave Application">
+        <form onSubmit={form.handleSubmit(onSubmitLeave)} className="space-y-4">
+          <SelectField
+            id="pl-child"
+            label="Linked Child"
+            required
+            options={children.map((c) => ({ value: c.studentId, label: `${c.fullName} (${c.className})` }))}
+            registration={form.register('studentId')}
+            error={form.formState.errors.studentId}
+          />
+          <FormField id="pl-type" label="Leave Type" required registration={form.register('leaveType')} error={form.formState.errors.leaveType} />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <DatePickerField id="pl-from" label="From Date" required registration={form.register('fromDate')} error={form.formState.errors.fromDate} />
+            <DatePickerField id="pl-to" label="To Date" required registration={form.register('toDate')} error={form.formState.errors.toDate} />
+          </div>
+          <TextareaField id="pl-reason" label="Reason" rows={3} required registration={form.register('reason')} error={form.formState.errors.reason} />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Cancel
+            </button>
+            <button type="submit" disabled={form.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
+              Submit Request
+            </button>
+          </div>
+        </form>
+      </FormModal>
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+    </DashboardLayout>
+  );
+}
+
+export function ParentNoticesPage() {
+  const [rows, setRows] = useState<NoticeDto[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setLoading(true);
+    void noticesService
+      .listNotices()
+      .then(setRows)
+      .catch(() => setRows([]))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const cols: DataColumn<NoticeDto>[] = [
+    { key: 'title', header: 'Announcement', render: (n) => n.title },
+    { key: 'body', header: 'Details', render: (n) => <span className="text-xs text-slate-600 line-clamp-2">{n.body}</span> },
+    { key: 'date', header: 'Published', render: (n) => formatDateShort(n.publishedAt) },
+  ];
+  return (
+    <DashboardLayout
+      expectedRole="parent"
+      title="School Notices"
+      subtitle="Official notices and parent portal alerts"
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        emptyTitle="No school notices"
+        emptyDescription="Announcements sent to parents will appear here."
+      />
+    </DashboardLayout>
+  );
+}

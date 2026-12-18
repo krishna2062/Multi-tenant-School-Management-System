@@ -1,0 +1,113 @@
+import { axiosClient } from '../lib/axiosClient';
+import type { PaginatedResponse } from '../types/common';
+import type { LinkedChildSummaryDto, ParentDto, StudentDto } from '../types/domain';
+
+export const studentsService = {
+  async listStudents(params: {
+    page?: number;
+    pageSize?: number;
+    search?: string;
+    className?: string;
+    status?: string;
+  }): Promise<PaginatedResponse<StudentDto>> {
+    const res = await axiosClient.get<PaginatedResponse<StudentDto>>('/students', { params });
+    return res.data;
+  },
+
+  async createStudent(payload: {
+    admissionNo: string;
+    firstName: string;
+    lastName: string;
+    gender: 'Male' | 'Female' | 'Other';
+    dateOfBirth: string;
+    className: string;
+    sectionName: string;
+    rollNo: string;
+    guardianName: string;
+    guardianPhone: string;
+    guardianEmail?: string;
+    studentPortalLogin?: {
+      username: string;
+      email: string;
+      password: string;
+    };
+    parentPortalLogin?: {
+      username: string;
+      email: string;
+      password: string;
+    };
+  }): Promise<StudentDto> {
+    const res = await axiosClient.post<StudentDto>('/students', payload);
+    return res.data;
+  },
+
+  async updateStudent(
+    studentId: string,
+    payload: {
+      admissionNo: string;
+      firstName: string;
+      lastName: string;
+      gender: 'Male' | 'Female' | 'Other';
+      dateOfBirth: string;
+      className: string;
+      sectionName: string;
+      rollNo: string;
+      guardianName: string;
+      guardianPhone: string;
+      status: 'Active' | 'Transferred' | 'Graduated' | 'Archived';
+    },
+  ): Promise<StudentDto> {
+    const res = await axiosClient.put<StudentDto>(`/students/${studentId}`, payload);
+    return res.data;
+  },
+
+  async deleteStudent(studentId: string): Promise<void> {
+    await axiosClient.delete(`/students/${studentId}`);
+  },
+
+  async listParents(params: {
+    page?: number;
+    pageSize?: number;
+    search?: string;
+  }): Promise<PaginatedResponse<ParentDto>> {
+    const res = await axiosClient.get<PaginatedResponse<ParentDto>>('/parents', { params });
+    return res.data;
+  },
+
+  async createParent(payload: {
+    fullName: string;
+    phone: string;
+    email: string;
+    occupation?: string;
+    portalLogin?: {
+      username: string;
+      password: string;
+    };
+  }): Promise<ParentDto> {
+    const res = await axiosClient.post<ParentDto>('/parents', payload);
+    return res.data;
+  },
+
+  async updateParent(
+    parentId: string,
+    payload: {
+      fullName: string;
+      phone: string;
+      email: string;
+      occupation?: string;
+    },
+  ): Promise<ParentDto> {
+    const res = await axiosClient.put<ParentDto>(`/parents/${parentId}`, payload);
+    return res.data;
+  },
+
+  async deleteParent(parentId: string): Promise<void> {
+    await axiosClient.delete(`/parents/${parentId}`);
+  },
+
+  async listLinkedChildren(): Promise<LinkedChildSummaryDto[]> {
+    const res = await axiosClient.get<LinkedChildSummaryDto[]>('/parents/me/children');
+    return res.data;
+  },
+};
+

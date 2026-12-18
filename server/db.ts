@@ -1,0 +1,153 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import { Pool, type PoolClient, type QueryResultRow } from 'pg';
+import { DATABASE_URL, SEED_SUPERADMIN } from './config.ts';
+
+if (!DATABASE_URL) {
+  throw new Error(
+    'Database connection string is not configured. Set DATABASE_URL or ConnectionStrings__DefaultConnection.',
+  );
+}
+
+const isLocalHost =
+  DATABASE_URL.includes('@localhost') ||
+  DATABASE_URL.includes('@127.0.0.1');
+
+const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+
+export const pool = new Pool({
+  connectionString: DATABASE_URL,
+  ssl: isLocalHost ? false : { rejectUnauthorized: false },
+  max: isServerless ? 3 : 10,
+  idleTimeoutMillis: isServerless ? 10000 : 20000,
+  connectionTimeoutMillis: 25000,
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 10000,
+});
+
+pool.on('error', (err) => {
+  console.error('[PG Pool Error]', err instanceof Error ? err.message : err);
+});
+
+export async function query<T extends QueryResultRow = QueryResultRow>(
+  sql: string,
+  params: unknown[] = [],
+  client?: PoolClient,
+): Promise<T[]> {
+  const executor = client ?? pool;
+  const result = await executor.query<T>(sql, params);
+  return result.rows;
+}
+
+export async function queryOne<T extends QueryResultRow = QueryResultRow>(
+  sql: string,
+  params: unknown[] = [],
+  client?: PoolClient,
+): Promise<T | null> {
+  const rows = await query<T>(sql, params, client);
+  return rows[0] ?? null;
+}
+
+export async function withTransaction<T>(
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const res = await fn(client);
+    await client.query('COMMIT');
+    return res;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+let bootstrapDone = false;
+let bootstrapInFlight: Promise<void> | null = null;
+
+export async function ensureBootstrapped(): Promise<void> {
+  if (bootstrapDone) return;
+  if (!bootstrapInFlight) {
+    bootstrapInFlight = bootstrapDatabase()
+      .then(() => {
+        bootstrapDone = true;
+      })
+      .finally(() => {
+        bootstrapInFlight = null;
+      });
+  }
+  return bootstrapInFlight;
+}
+
+export async function bootstrapDatabase(): Promise<void> {
+  // Verify connection & ensure default platform settings, plans, and SuperAdmin exist if DB is empty.
+  const now = new Date();
+
+  const existingSettings = await queryOne<{ Id: string }>(
+    'SELECT "Id" FROM platform_settings LIMIT 1',
+  );
+  if (!existingSettings) {
+    await query(
+      `INSERT INTO platform_settings (
+        "Id", "PlatformName", "SupportEmail", "DefaultPortalTitle",
+        "MinPasswordLength", "RequirePasswordChangeOnFirstLogin", "MaintenanceMode", "CreatedAtUtc"
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        crypto.randomUUID(),
+        'Digital Administration Desk',
+        'support@schoolplatform.local',
+        'Digital Administration Desk',
+        8,
+        true,
+        false,
+        now,
+      ],
+    );
+  }
+
+  const planCountRow = await queryOne<{ count: string }>(
+    'SELECT COUNT(*)::text AS count FROM subscription_plans',
+  );
+  if (Number(planCountRow?.count || 0) === 0) {
+    const defaultPlans = [
+      { code: 'STARTER', name: 'Starter', price: 3500, students: 300, staff: 35 },
+      { code: 'STANDARD', name: 'Standard', price: 7500, students: 1200, staff: 120 },
+      { code: 'ENTERPRISE', name: 'Enterprise', price: 15000, students: 5000, staff: 500 },
+    ];
+    for (const p of defaultPlans) {
+      await query(
+        `INSERT INTO subscription_plans (
+          "Id", "Code", "Name", "MonthlyPrice", "CurrencyCode", "MaxStudents", "MaxStaff", "IsActive", "CreatedAtUtc"
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        ON CONFLICT ("Code") DO NOTHING`,
+        [crypto.randomUUID(), p.code, p.name, p.price, 'NPR', p.students, p.staff, true, now],
+      );
+    }
+  }
+
+  const existingSuperAdmin = await queryOne<{ Id: string }>(
+    'SELECT "Id" FROM app_users WHERE "Role" = $1 LIMIT 1',
+    ['SuperAdmin'],
+  );
+  if (!existingSuperAdmin && SEED_SUPERADMIN.password) {
+    const passwordHash = await bcrypt.hash(SEED_SUPERADMIN.password, 11);
+    await query(
+      `INSERT INTO app_users (
+        "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName",
+        "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedAtUtc"
+      ) VALUES ($1, NULL, $2, $3, $4, $5, $6, 'SuperAdmin', true, false, $7)`,
+      [
+        crypto.randomUUID(),
+        SEED_SUPERADMIN.username,
+        SEED_SUPERADMIN.username.toUpperCase(),
+        SEED_SUPERADMIN.email,
+        SEED_SUPERADMIN.fullName,
+        passwordHash,
+        now,
+      ],
+    );
+  }
+}

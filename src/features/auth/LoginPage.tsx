@@ -1,0 +1,234 @@
+import { useEffect, useState } from 'react';
+import { Navigate } from 'react-router-dom';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import { AlertTriangle, Eye, EyeOff, Lock, User } from 'lucide-react';
+import { ROLE_PORTALS } from '../../lib/rbac';
+import { useAuth } from './AuthContext';
+import classroomSlide from '../../assets/images/campus_slider_classroom_1797508768721.jpg';
+import administrationSlide from '../../assets/images/campus_slider_administration_1797508765170.jpg';
+import courtyardSlide from '../../assets/images/campus_slider_courtyard_1797508768184.jpg';
+
+const loginSchema = z.object({
+  username: z.string().trim().min(1, 'Username is required'),
+  password: z.string().min(1, 'Password is required'),
+  keepSignedIn: z.boolean(),
+});
+
+type LoginFormValues = z.infer<typeof loginSchema>;
+
+const SLIDES = [
+  {
+    src: classroomSlide,
+    alt: 'School library and study hall',
+  },
+  {
+    src: administrationSlide,
+    alt: 'School administration desk workspace',
+  },
+  {
+    src: courtyardSlide,
+    alt: 'School campus courtyard',
+  },
+];
+
+export function LoginPage() {
+  const { schoolSettings, login, user, isAuthenticated } = useAuth();
+  const [currentSlide, setCurrentSlide] = useState(0);
+  const [showPassword, setShowPassword] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+
+  const {
+    register,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+  } = useForm<LoginFormValues>({
+    resolver: zodResolver(loginSchema),
+    defaultValues: {
+      username: '',
+      password: '',
+      keepSignedIn: false,
+    },
+  });
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setCurrentSlide((prev) => (prev + 1) % SLIDES.length);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const onSubmit = async (values: LoginFormValues) => {
+    setServerError(null);
+    try {
+      await login(values);
+    } catch (err) {
+      const message =
+        (err as { message?: string })?.message ||
+        'Invalid username or password, or the authentication server is unavailable.';
+      setServerError(message);
+    }
+  };
+
+  if (isAuthenticated && user) {
+    return <Navigate to={ROLE_PORTALS[user.role].homePath} replace />;
+  }
+
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-[#f1f5f9] p-4">
+      <div className="flex w-full max-w-[420px] flex-col overflow-hidden rounded-[28px] bg-white shadow-[0_20px_35px_-8px_rgba(0,0,0,0.2)] md:max-w-[580px] md:rounded-[24px] md:shadow-[0_25px_40px_-12px_rgba(0,0,0,0.25)] lg:min-h-[580px] lg:max-w-[1100px] lg:flex-row">
+        {/* Right Slider Pane: hidden on mobile <= 768px, stacked on top at md, right side at lg */}
+        <div className="relative order-first hidden h-[220px] w-full overflow-hidden bg-[#0b1c2b] md:block lg:order-last lg:h-auto lg:flex-[1.2_1_55%]">
+          {SLIDES.map((slide, idx) => (
+            <img
+              key={slide.src}
+              src={slide.src}
+              alt={slide.alt}
+              referrerPolicy="no-referrer"
+              className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-1000 ease-in-out ${
+                idx === currentSlide ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          ))}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0a3b54]/15 via-transparent to-transparent"
+          />
+        </div>
+
+        {/* Left Navy Login Pane (#0a3b54) */}
+        <div className="flex flex-1 flex-col justify-center bg-[#0a3b54] px-7 py-8 text-white sm:px-8 sm:py-10 lg:flex-[1_1_45%]">
+          <div className="mb-8 text-center">
+            <div className="mx-auto mb-4 flex h-[72px] w-[72px] items-center justify-center rounded-full bg-[#0f4b6b] shadow-[0_8px_20px_-6px_rgba(0,0,0,0.3)] transition-transform duration-200">
+              <svg
+                width="36"
+                height="36"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+                className="text-[#7ab7f0]"
+              >
+                <path
+                  d="M12 3L2 8.5L12 14L22 8.5L12 3Z"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M6 11V16.5C6 18.2 8.7 20 12 20C15.3 20 18 18.2 18 16.5V11"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </div>
+
+            <h1 className="text-[0.85rem] font-bold tracking-[0.08em] text-[#7ab7f0] uppercase">
+              {schoolSettings.portalTitle}
+            </h1>
+            <h2 className="mt-1.5 text-[1.4rem] font-semibold tracking-[-0.02em] text-[#e2e8f0]">
+              {schoolSettings.schoolName}
+            </h2>
+            <div className="mx-auto mt-3 h-[3px] w-[50px] rounded-[3px] bg-[#3b82f6] opacity-75" />
+          </div>
+
+          {serverError && (
+            <div
+              role="alert"
+              className="mb-5 flex items-center gap-2.5 rounded-[12px] border border-[#fecaca] bg-[#fee2e2] px-4 py-3 text-[0.88rem] leading-[1.4] text-[#991b1b]"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{serverError}</span>
+            </div>
+          )}
+
+          <p className="mb-6 text-center text-[0.95rem] text-[#94a3b8]">
+            Enter your account details below.
+          </p>
+
+          <form onSubmit={handleSubmit(onSubmit)} noValidate autoComplete="off">
+            <div className="mb-5">
+              <label
+                htmlFor="username"
+                className="mb-2 block text-[0.7rem] font-semibold tracking-[0.06em] text-[#cbd5e1] uppercase"
+              >
+                Username
+              </label>
+              <div className="relative">
+                <User className="pointer-events-none absolute top-1/2 left-[15px] h-4 w-4 -translate-y-1/2 text-[#94a3b8]" />
+                <input
+                  id="username"
+                  type="text"
+                  autoComplete="username"
+                  placeholder="Enter Username"
+                  {...register('username')}
+                  className="w-full rounded-[12px] border border-[#334155] bg-[#1e293b] py-[0.9rem] pr-4 pl-[2.8rem] text-[0.95rem] text-white transition-colors placeholder:font-light placeholder:text-[#64748b] focus:border-[#3b82f6] focus:bg-[#0f172a] focus:outline-none focus:ring-3 focus:ring-[#3b82f6]/20"
+                />
+              </div>
+              {errors.username && (
+                <p className="mt-1.5 text-xs text-red-300" role="alert">
+                  {errors.username.message}
+                </p>
+              )}
+            </div>
+
+            <div className="mb-4">
+              <label
+                htmlFor="password"
+                className="mb-2 block text-[0.7rem] font-semibold tracking-[0.06em] text-[#cbd5e1] uppercase"
+              >
+                Password
+              </label>
+              <div className="relative">
+                <Lock className="pointer-events-none absolute top-1/2 left-[15px] h-4 w-4 -translate-y-1/2 text-[#94a3b8]" />
+                <input
+                  id="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  placeholder="Enter Password"
+                  {...register('password')}
+                  className="w-full rounded-[12px] border border-[#334155] bg-[#1e293b] py-[0.9rem] pr-11 pl-[2.8rem] text-[0.95rem] text-white transition-colors placeholder:font-light placeholder:text-[#64748b] focus:border-[#3b82f6] focus:bg-[#0f172a] focus:outline-none focus:ring-3 focus:ring-[#3b82f6]/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute top-1/2 right-3 -translate-y-1/2 rounded-md p-1 text-[#94a3b8] transition-colors hover:text-white focus:outline-none focus:ring-2 focus:ring-[#3b82f6]"
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+              {errors.password && (
+                <p className="mt-1.5 text-xs text-red-300" role="alert">
+                  {errors.password.message}
+                </p>
+              )}
+            </div>
+
+            <label className="mb-4 flex cursor-pointer items-center gap-2 text-[13px] text-[#cbd5e1]">
+              <input
+                type="checkbox"
+                {...register('keepSignedIn')}
+                className="h-4 w-4 rounded border-slate-500 accent-[#3b82f6]"
+              />
+              <span>Keep me signed in on this device</span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="mt-1 w-full rounded-[12px] border border-white/5 bg-[#3b82f6] py-[0.9rem] text-base font-semibold tracking-[0.02em] text-white transition-all duration-150 hover:bg-[#2563eb] active:scale-[0.98] disabled:opacity-60"
+            >
+              {isSubmitting ? 'Signing in...' : 'Login'}
+            </button>
+          </form>
+        </div>
+      </div>
+    </main>
+  );
+}

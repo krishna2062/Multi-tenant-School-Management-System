@@ -1,0 +1,970 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import {
+  BookOpen,
+  CalendarClock,
+  ClipboardCheck,
+  FileSpreadsheet,
+  NotebookPen,
+  Pencil,
+  Plus,
+  Trash2,
+  TrendingUp,
+} from 'lucide-react';
+import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { StatCard } from '../../components/dashboard/StatCard';
+import { AnalyticsChartCard } from '../../components/dashboard/AnalyticsChartCard';
+import { DataTable, type DataColumn } from '../../components/tables/DataTable';
+import { FormModal } from '../../components/common/FormModal';
+import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
+import { EmptyState } from '../../components/common/StateViews';
+import { ToastContainer } from '../../components/common/ToastContainer';
+import {
+  DatePickerField,
+  FormField,
+  SelectField,
+  TextareaField,
+} from '../../components/forms/FormFields';
+import { useToastState } from '../../hooks/useToast';
+import { formatCount, formatDateShort } from '../../lib/formatters';
+import { academicsService } from '../../services/academicsService';
+import { attendanceService } from '../../services/attendanceService';
+import { examsService } from '../../services/examsService';
+import { hrService } from '../../services/hrService';
+import { noticesService } from '../../services/noticesService';
+import { schoolService } from '../../services/schoolService';
+import { studentsService } from '../../services/studentsService';
+import type {
+  AttendanceRecordDto,
+  ClassRoomDto,
+  DashboardMetricsDto,
+  ExaminationDto,
+  HomeworkDto,
+  LeaveRequestDto,
+  NoticeDto,
+  SectionDto,
+  StudentDto,
+  SubjectDto,
+  TimetableSlotDto,
+} from '../../types/domain';
+
+const homeworkSchema = z.object({
+  classId: z.string().min(1, 'Class is required'),
+  sectionId: z.string().min(1, 'Section is required'),
+  subjectId: z.string().min(1, 'Subject is required'),
+  title: z.string().trim().min(3, 'Homework title is required'),
+  dueDate: z.string().min(1, 'Due date is required'),
+  instructions: z.string().trim().min(5, 'Instructions are required'),
+});
+
+const leaveSchema = z.object({
+  leaveType: z.string().trim().min(2, 'Leave type is required'),
+  fromDate: z.string().min(1, 'Start date is required'),
+  toDate: z.string().min(1, 'End date is required'),
+  reason: z.string().trim().min(4, 'Reason is required'),
+});
+
+export function TeacherDashboardPage() {
+  const [metrics, setMetrics] = useState<DashboardMetricsDto | null>(null);
+  const [todaySlots, setTodaySlots] = useState<TimetableSlotDto[]>([]);
+
+  useEffect(() => {
+    void schoolService
+      .getDashboardMetrics('teacher')
+      .then(setMetrics)
+      .catch(() => setMetrics(null));
+
+    const todayDow = new Date().getDay();
+    void academicsService
+      .listTimetable()
+      .then((slots) => setTodaySlots(slots.filter((s) => s.dayOfWeek === todayDow)))
+      .catch(() => setTodaySlots([]));
+  }, []);
+
+  return (
+    <DashboardLayout
+      expectedRole="teacher"
+      title="Teacher Dashboard"
+      subtitle="Assigned classes, daily attendance, homework, and exam marks entry"
+      actions={
+        <>
+          <Link
+            to="/teacher/attendance"
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            Mark Attendance
+          </Link>
+          <Link
+            to="/teacher/marks"
+            className="rounded-lg bg-[#3b82f6] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] whitespace-nowrap"
+          >
+            Enter Marks
+          </Link>
+        </>
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          label="Assigned Classes"
+          value={formatCount(metrics?.assignedClassesCount)}
+          helperText="Active session teaching load"
+          icon={<BookOpen className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Today's Periods"
+          value={formatCount(todaySlots.length)}
+          helperText="From assigned class routine"
+          icon={<CalendarClock className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Pending Marks Entry"
+          value={formatCount(metrics?.pendingMarksEntries)}
+          helperText="Assigned exam subjects"
+          icon={<FileSpreadsheet className="h-5 w-5" />}
+        />
+        <StatCard
+          label="Total Students"
+          value={formatCount(metrics?.totalStudents)}
+          helperText="Active school enrollment"
+          icon={<NotebookPen className="h-5 w-5" />}
+        />
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <AnalyticsChartCard
+          title="Class Attendance Trend"
+          subtitle="Attendance rate across your assigned classes"
+          hasData={false}
+          emptyDescription="Attendance trend charts populate once daily attendance is marked for assigned classes."
+        >
+          <div />
+        </AnalyticsChartCard>
+        {todaySlots.length === 0 ? (
+          <EmptyState
+            icon={<CalendarClock className="h-5 w-5" />}
+            title="No teaching periods scheduled today"
+            description="Your assigned class routine slots will appear here once configured by Administration."
+          />
+        ) : (
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-slate-900">Today&apos;s Class Routine</h3>
+            <ul className="divide-y divide-slate-100">
+              {todaySlots.map((s) => (
+                <li key={s.id} className="flex items-center justify-between py-2 text-xs">
+                  <span className="font-medium text-slate-800">
+                    {s.className} · {s.sectionName} — {s.subjectName}
+                  </span>
+                  <span className="text-slate-500 tabular-nums">
+                    {s.startTime} - {s.endTime} (Room {s.roomNo})
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function TeacherClassesPage() {
+  const [classes, setClasses] = useState<ClassRoomDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const loadClasses = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setClasses(await academicsService.listClasses());
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load classes.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadClasses();
+  }, [loadClasses]);
+
+  const cols: DataColumn<ClassRoomDto>[] = [
+    { key: 'name', header: 'Class Name', render: (c) => c.name },
+    { key: 'grade', header: 'Grade', align: 'right', render: (c) => c.numericGrade },
+    { key: 'sections', header: 'Sections', align: 'right', render: (c) => c.sectionCount },
+    { key: 'students', header: 'Students', align: 'right', render: (c) => c.studentCount },
+  ];
+
+  return (
+    <DashboardLayout
+      expectedRole="teacher"
+      title="My Assigned Classes & Subjects"
+      subtitle="Classes and curriculum sections active in the current school session"
+    >
+      <DataTable
+        columns={cols}
+        rows={classes}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadClasses()}
+        emptyTitle="No classes configured yet"
+        emptyDescription="Assigned classes and subject allocations will appear here."
+      />
+    </DashboardLayout>
+  );
+}
+
+export function TeacherStudentsPage() {
+  const [rows, setRows] = useState<StudentDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const loadStudents = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      const res = await studentsService.listStudents({ page: 1, pageSize: 100 });
+      setRows(res.items);
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load students.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStudents();
+  }, [loadStudents]);
+
+  const cols: DataColumn<StudentDto>[] = [
+    { key: 'adm', header: 'Admission No', render: (s) => s.admissionNo },
+    { key: 'name', header: 'Student Name', render: (s) => `${s.firstName} ${s.lastName}` },
+    { key: 'class', header: 'Class', render: (s) => `${s.className} · ${s.sectionName}` },
+    { key: 'roll', header: 'Roll No', align: 'right', render: (s) => s.rollNo },
+    { key: 'status', header: 'Status', render: (s) => s.status },
+  ];
+
+  return (
+    <DashboardLayout
+      expectedRole="teacher"
+      title="My Students"
+      subtitle="Students enrolled in your school classes"
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadStudents()}
+        emptyTitle="No students loaded"
+        emptyDescription="Enrolled students in your classes will appear here."
+      />
+    </DashboardLayout>
+  );
+}
+
+export function TeacherAttendancePage() {
+  const { toasts, pushToast, dismissToast } = useToastState();
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [rows, setRows] = useState<AttendanceRecordDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [markModalOpen, setMarkModalOpen] = useState(false);
+  const [classes, setClasses] = useState<ClassRoomDto[]>([]);
+  const [sections, setSections] = useState<SectionDto[]>([]);
+  const [students, setStudents] = useState<StudentDto[]>([]);
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [selectedSectionId, setSelectedSectionId] = useState('');
+  const [statuses, setStatuses] = useState<Record<string, 'Present' | 'Absent' | 'Late' | 'Excused'>>({});
+  const [savingBatch, setSavingBatch] = useState(false);
+
+  const loadAttendance = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      const [att, cls, secs, stuRes] = await Promise.all([
+        attendanceService.listStudentAttendance({ date }),
+        academicsService.listClasses(),
+        academicsService.listSections(),
+        studentsService.listStudents({ page: 1, pageSize: 100 }),
+      ]);
+      setRows(att);
+      setClasses(cls);
+      setSections(secs);
+      setStudents(stuRes.items);
+      if (!selectedClassId && cls[0]) setSelectedClassId(cls[0].id);
+      if (!selectedSectionId && secs[0]) setSelectedSectionId(secs[0].id);
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load attendance.');
+    } finally {
+      setLoading(false);
+    }
+  }, [date, selectedClassId, selectedSectionId]);
+
+  useEffect(() => {
+    void loadAttendance();
+  }, [loadAttendance]);
+
+  const classSections = selectedClassId
+    ? sections.filter((s) => s.classId === selectedClassId)
+    : sections;
+  const activeClass = classes.find((c) => c.id === selectedClassId);
+  const activeSection = sections.find((s) => s.id === selectedSectionId);
+  const roster = students.filter(
+    (st) =>
+      (!activeClass || st.className === activeClass.name) &&
+      (!activeSection || st.sectionName === activeSection.name),
+  );
+
+  const onSubmitBatch = async () => {
+    if (!selectedClassId || !selectedSectionId || roster.length === 0) {
+      pushToast({ variant: 'error', title: 'Select a class/section with enrolled students.' });
+      return;
+    }
+    setSavingBatch(true);
+    try {
+      await attendanceService.saveBatchAttendance({
+        attendanceDate: date,
+        classId: selectedClassId,
+        sectionId: selectedSectionId,
+        entries: roster.map((s) => ({
+          studentId: s.id,
+          status: statuses[s.id] ?? 'Present',
+        })),
+      });
+      setMarkModalOpen(false);
+      pushToast({ variant: 'success', title: 'Attendance Saved' });
+      void loadAttendance();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Save Failed',
+        description: (err as { message?: string })?.message,
+      });
+    } finally {
+      setSavingBatch(false);
+    }
+  };
+
+  const cols: DataColumn<AttendanceRecordDto>[] = [
+    { key: 'adm', header: 'Admission No', render: (a) => a.admissionNo },
+    { key: 'name', header: 'Student Name', render: (a) => a.studentName },
+    { key: 'class', header: 'Class', render: (a) => `${a.className} · ${a.sectionName}` },
+    { key: 'status', header: 'Status', render: (a) => a.status },
+    { key: 'remarks', header: 'Remarks', render: (a) => a.remarks || '—' },
+  ];
+
+  return (
+    <DashboardLayout
+      expectedRole="teacher"
+      title="Attendance Entry & History"
+      subtitle="Mark daily attendance for assigned classes (updates existing entry if already marked today)"
+      actions={
+        <button
+          type="button"
+          onClick={() => setMarkModalOpen(true)}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
+        >
+          <ClipboardCheck className="h-4 w-4" />
+          Mark / Update Attendance
+        </button>
+      }
+    >
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
+        <label className="text-xs font-medium text-slate-600">
+          Date
+          <input
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            className="ml-2 rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900"
+          />
+        </label>
+      </div>
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadAttendance()}
+        emptyTitle="No attendance recorded for selected date"
+        emptyDescription="Click 'Mark / Update Attendance' to save daily roll call."
+      />
+
+      <FormModal isOpen={markModalOpen} onClose={() => setMarkModalOpen(false)} title={`Mark Attendance (${date})`} maxWidthClass="max-w-2xl">
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-medium text-slate-700">
+              Class
+              <select
+                value={selectedClassId}
+                onChange={(e) => {
+                  const cid = e.target.value;
+                  setSelectedClassId(cid);
+                  const firstSec = sections.find((s) => s.classId === cid);
+                  if (firstSec) setSelectedSectionId(firstSec.id);
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              >
+                {classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-xs font-medium text-slate-700">
+              Section
+              <select
+                value={selectedSectionId}
+                onChange={(e) => setSelectedSectionId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              >
+                {classSections.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {roster.length === 0 ? (
+            <p className="text-xs text-slate-500">No students enrolled in this class &amp; section.</p>
+          ) : (
+            <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+              {roster.map((stu) => (
+                <div key={stu.id} className="flex items-center justify-between px-3 py-2 text-xs">
+                  <span className="font-medium text-slate-800">
+                    {stu.rollNo}. {stu.firstName} {stu.lastName}
+                  </span>
+                  <select
+                    value={statuses[stu.id] ?? 'Present'}
+                    onChange={(e) =>
+                      setStatuses((prev) => ({
+                        ...prev,
+                        [stu.id]: e.target.value as 'Present' | 'Absent' | 'Late' | 'Excused',
+                      }))
+                    }
+                    className="rounded-md border border-slate-300 px-2 py-1 text-xs"
+                  >
+                    <option value="Present">Present</option>
+                    <option value="Absent">Absent</option>
+                    <option value="Late">Late</option>
+                    <option value="Excused">Excused</option>
+                  </select>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setMarkModalOpen(false)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={savingBatch || roster.length === 0}
+              onClick={() => void onSubmitBatch()}
+              className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] disabled:opacity-50"
+            >
+              Save Roll Call
+            </button>
+          </div>
+        </div>
+      </FormModal>
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+    </DashboardLayout>
+  );
+}
+
+export function TeacherHomeworkPage() {
+  const { toasts, pushToast, dismissToast } = useToastState();
+  const [modalOpen, setModalOpen] = useState(false);
+  const [rows, setRows] = useState<HomeworkDto[]>([]);
+  const [classes, setClasses] = useState<ClassRoomDto[]>([]);
+  const [sections, setSections] = useState<SectionDto[]>([]);
+  const [subjects, setSubjects] = useState<SubjectDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [editTarget, setEditTarget] = useState<HomeworkDto | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<HomeworkDto | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const {
+    register,
+    handleSubmit,
+    reset,
+    watch,
+    formState: { errors, isSubmitting },
+  } = useForm<z.infer<typeof homeworkSchema>>({
+    resolver: zodResolver(homeworkSchema),
+  });
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      const [hws, cls, secs, subs] = await Promise.all([
+        academicsService.listHomework(),
+        academicsService.listClasses(),
+        academicsService.listSections(),
+        academicsService.listSubjects(),
+      ]);
+      setRows(hws);
+      setClasses(cls);
+      setSections(secs);
+      setSubjects(subs);
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load homework.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const openCreate = () => {
+    setEditTarget(null);
+    reset({
+      classId: classes[0]?.id ?? '',
+      sectionId: sections[0]?.id ?? '',
+      subjectId: subjects[0]?.id ?? '',
+      title: '',
+      dueDate: '',
+      instructions: '',
+    });
+    setModalOpen(true);
+  };
+
+  const openEdit = (hw: HomeworkDto) => {
+    const matchedClass = classes.find((c) => c.name === hw.className);
+    const matchedSection = sections.find(
+      (s) => s.name === hw.sectionName && (!matchedClass || s.classId === matchedClass.id),
+    );
+    const matchedSubject = subjects.find((s) => s.name === hw.subjectName);
+    setEditTarget(hw);
+    reset({
+      classId: matchedClass?.id ?? classes[0]?.id ?? '',
+      sectionId: matchedSection?.id ?? sections[0]?.id ?? '',
+      subjectId: matchedSubject?.id ?? subjects[0]?.id ?? '',
+      title: hw.title,
+      dueDate: hw.dueDate,
+      instructions: hw.instructions,
+    });
+    setModalOpen(true);
+  };
+
+  const onSave = async (values: z.infer<typeof homeworkSchema>) => {
+    try {
+      if (editTarget) {
+        await academicsService.updateHomework(editTarget.id, values);
+        pushToast({ variant: 'success', title: 'Homework Updated' });
+      } else {
+        await academicsService.createHomework(values);
+        pushToast({ variant: 'success', title: 'Homework Assigned' });
+      }
+      setModalOpen(false);
+      setEditTarget(null);
+      reset();
+      void loadData();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Save Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const onDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await academicsService.deleteHomework(deleteTarget.id);
+      setDeleteTarget(null);
+      pushToast({ variant: 'success', title: 'Homework Deleted' });
+      void loadData();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Delete Failed',
+        description: (err as { message?: string })?.message,
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const selectedClassId = watch('classId');
+  const filteredSections = selectedClassId
+    ? sections.filter((s) => s.classId === selectedClassId)
+    : sections;
+
+  const cols: DataColumn<HomeworkDto>[] = [
+    { key: 'title', header: 'Title', render: (h) => h.title },
+    { key: 'class', header: 'Class', render: (h) => `${h.className} · ${h.sectionName}` },
+    { key: 'subject', header: 'Subject', render: (h) => h.subjectName },
+    { key: 'due', header: 'Due Date', render: (h) => formatDateShort(h.dueDate) },
+    {
+      key: 'actions',
+      header: 'Actions',
+      render: (h) => (
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openEdit(h)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Pencil className="h-3 w-3" />
+            Edit
+          </button>
+          <button
+            type="button"
+            onClick={() => setDeleteTarget(h)}
+            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+          >
+            <Trash2 className="h-3 w-3" />
+            Delete
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <DashboardLayout
+      expectedRole="teacher"
+      title="Homework & Assignments"
+      subtitle="Create, update, and manage coursework for your classes"
+      actions={
+        <button
+          type="button"
+          onClick={openCreate}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
+        >
+          <Plus className="h-4 w-4" />
+          Post Homework
+        </button>
+      }
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadData()}
+        emptyTitle="No homework posted"
+        emptyDescription="Assignments you create for assigned subjects will appear here."
+      />
+
+      <FormModal
+        isOpen={modalOpen}
+        onClose={() => {
+          setModalOpen(false);
+          setEditTarget(null);
+        }}
+        title={editTarget ? 'Edit Homework' : 'Assign Homework'}
+      >
+        <form onSubmit={handleSubmit(onSave)} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <SelectField id="hw-class" label="Class" required options={classes.map((c) => ({ value: c.id, label: c.name }))} registration={register('classId')} error={errors.classId} />
+            <SelectField id="hw-sec" label="Section" required options={filteredSections.map((s) => ({ value: s.id, label: `${s.className} · ${s.name}` }))} registration={register('sectionId')} error={errors.sectionId} />
+            <SelectField id="hw-sub" label="Subject" required options={subjects.map((s) => ({ value: s.id, label: s.name }))} registration={register('subjectId')} error={errors.subjectId} />
+          </div>
+          <FormField id="hw-title" label="Homework Title" required registration={register('title')} error={errors.title} />
+          <DatePickerField id="hw-due" label="Due Date" required registration={register('dueDate')} error={errors.dueDate} />
+          <TextareaField id="hw-inst" label="Instructions" rows={3} required registration={register('instructions')} error={errors.instructions} />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Cancel
+            </button>
+            <button type="submit" disabled={isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
+              {editTarget ? 'Save Changes' : 'Publish Homework'}
+            </button>
+          </div>
+        </form>
+      </FormModal>
+
+      <ConfirmationDialog
+        isOpen={Boolean(deleteTarget)}
+        variant="danger"
+        title={`Delete homework "${deleteTarget?.title ?? ''}"?`}
+        description="This permanently removes the assignment."
+        confirmLabel="Delete"
+        isLoading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void onDelete()}
+      />
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+    </DashboardLayout>
+  );
+}
+
+export function TeacherMarksPage() {
+  const [exams, setExams] = useState<ExaminationDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const loadExams = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setExams(await examsService.listExaminations());
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load examinations.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadExams();
+  }, [loadExams]);
+
+  const cols: DataColumn<ExaminationDto>[] = [
+    { key: 'name', header: 'Examination', render: (e) => e.name },
+    { key: 'type', header: 'Type', render: (e) => e.examType },
+    { key: 'dates', header: 'Schedule', render: (e) => `${formatDateShort(e.startDate)} – ${formatDateShort(e.endDate)}` },
+    { key: 'status', header: 'Workflow State', render: (e) => e.status },
+  ];
+
+  return (
+    <DashboardLayout
+      expectedRole="teacher"
+      title="Examination Marks Entry"
+      subtitle="Scheduled school examinations and marks entry status"
+    >
+      <DataTable
+        columns={cols}
+        rows={exams}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadExams()}
+        emptyTitle="No active mark-entry sheets"
+        emptyDescription="Scheduled examinations configured by Administration will appear here."
+      />
+    </DashboardLayout>
+  );
+}
+
+export function TeacherPerformancePage() {
+  return (
+    <DashboardLayout
+      expectedRole="teacher"
+      title="Student Performance"
+      subtitle="Subject-level score distributions and attendance correlations for your classes"
+    >
+      <EmptyState
+        icon={<TrendingUp className="h-5 w-5" />}
+        title="No performance data yet"
+        description="Analytics generate automatically from published exam marks and attendance records."
+      />
+    </DashboardLayout>
+  );
+}
+
+export function TeacherRoutinePage() {
+  const [rows, setRows] = useState<TimetableSlotDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const loadRoutine = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setRows(await academicsService.listTimetable());
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load timetable.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadRoutine();
+  }, [loadRoutine]);
+
+  const cols: DataColumn<TimetableSlotDto>[] = [
+    { key: 'day', header: 'Day', render: (t) => t.dayLabel },
+    { key: 'time', header: 'Time', render: (t) => `${t.startTime} - ${t.endTime}` },
+    { key: 'class', header: 'Class', render: (t) => `${t.className} · ${t.sectionName}` },
+    { key: 'subject', header: 'Subject', render: (t) => t.subjectName },
+    { key: 'teacher', header: 'Teacher', render: (t) => t.teacherName },
+    { key: 'room', header: 'Room', render: (t) => t.roomNo },
+  ];
+  return (
+    <DashboardLayout
+      expectedRole="teacher"
+      title="My Class Routine"
+      subtitle="Weekly timetable across school classes and periods"
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadRoutine()}
+        emptyTitle="No routine slots assigned"
+        emptyDescription="Your weekly teaching schedule will appear here once configured."
+      />
+    </DashboardLayout>
+  );
+}
+
+export function TeacherLeavesPage() {
+  const { toasts, pushToast, dismissToast } = useToastState();
+  const [rows, setRows] = useState<LeaveRequestDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+
+  const form = useForm<z.infer<typeof leaveSchema>>({
+    resolver: zodResolver(leaveSchema),
+    defaultValues: { leaveType: 'Casual Leave' },
+  });
+
+  const loadLeaves = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setRows(await hrService.listLeaveRequests());
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load leave requests.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLeaves();
+  }, [loadLeaves]);
+
+  const onSubmitLeave = async (values: z.infer<typeof leaveSchema>) => {
+    try {
+      await hrService.submitLeaveRequest(values);
+      setModalOpen(false);
+      form.reset({ leaveType: 'Casual Leave' });
+      pushToast({ variant: 'success', title: 'Leave Request Submitted' });
+      void loadLeaves();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Submission Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const cols: DataColumn<LeaveRequestDto>[] = [
+    { key: 'req', header: 'Requester', render: (l) => `${l.requesterName} (${l.scope})` },
+    { key: 'type', header: 'Leave Type', render: (l) => l.leaveType },
+    { key: 'dates', header: 'Duration', render: (l) => `${formatDateShort(l.fromDate)} – ${formatDateShort(l.toDate)}` },
+    { key: 'reason', header: 'Reason', render: (l) => l.reason },
+    { key: 'status', header: 'Status', render: (l) => l.status },
+  ];
+
+  return (
+    <DashboardLayout
+      expectedRole="teacher"
+      title="Leave Requests"
+      subtitle="Submit personal leave requests and review leave applications"
+      actions={
+        <button
+          type="button"
+          onClick={() => setModalOpen(true)}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
+        >
+          <Plus className="h-4 w-4" />
+          Apply for Leave
+        </button>
+      }
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadLeaves()}
+        emptyTitle="No leave requests"
+        emptyDescription="Your submitted leave requests will appear here."
+      />
+
+      <FormModal isOpen={modalOpen} onClose={() => setModalOpen(false)} title="Submit Leave Application">
+        <form onSubmit={form.handleSubmit(onSubmitLeave)} className="space-y-4">
+          <FormField id="tl-type" label="Leave Type" required registration={form.register('leaveType')} error={form.formState.errors.leaveType} />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <DatePickerField id="tl-from" label="From Date" required registration={form.register('fromDate')} error={form.formState.errors.fromDate} />
+            <DatePickerField id="tl-to" label="To Date" required registration={form.register('toDate')} error={form.formState.errors.toDate} />
+          </div>
+          <TextareaField id="tl-reason" label="Reason" rows={3} required registration={form.register('reason')} error={form.formState.errors.reason} />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              Cancel
+            </button>
+            <button type="submit" disabled={form.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
+              Submit Request
+            </button>
+          </div>
+        </form>
+      </FormModal>
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+    </DashboardLayout>
+  );
+}
+
+export function TeacherNoticesPage() {
+  const [rows, setRows] = useState<NoticeDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const loadNotices = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setRows(await noticesService.listNotices());
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load notices.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNotices();
+  }, [loadNotices]);
+
+  const cols: DataColumn<NoticeDto>[] = [
+    { key: 'title', header: 'Notice', render: (n) => n.title },
+    { key: 'body', header: 'Details', render: (n) => <span className="text-xs text-slate-600 line-clamp-2">{n.body}</span> },
+    { key: 'date', header: 'Published', render: (n) => formatDateShort(n.publishedAt) },
+  ];
+  return (
+    <DashboardLayout
+      expectedRole="teacher"
+      title="School & Faculty Notices"
+      subtitle="Announcements relevant to teachers and assigned classes"
+    >
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadNotices()}
+        emptyTitle="No notices available"
+        emptyDescription="School and faculty announcements will appear here."
+      />
+    </DashboardLayout>
+  );
+}

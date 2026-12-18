@@ -1,0 +1,700 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { query, queryOne, withTransaction } from '../db.ts';
+import {
+  assertUuid,
+  asyncHandler,
+  type AuthenticatedRequest,
+  type DbUserJoinedRow,
+  hashPassword,
+  HttpError,
+  mapUserProfile,
+  parseRoleKey,
+  requireAuth,
+  requireRoles,
+  requireSchoolId,
+  writeAuditLog,
+} from '../security.ts';
+
+const SCHOOL_CREATABLE_DB_ROLES = new Set([
+  'Teacher',
+  'Student',
+  'Parent',
+  'Hr',
+  'Accountant',
+]);
+
+export const usersRouter = Router();
+usersRouter.use(requireAuth, requireRoles('admin'));
+
+usersRouter.get(
+  '/',
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 10));
+    const search = String(req.query.search ?? '').trim();
+    const roleFilter = String(req.query.role ?? '').trim();
+
+    const conditions: string[] = [`u."SchoolId" = $1`, `u."Role" <> 'SuperAdmin'`];
+    const params: unknown[] = [schoolId];
+
+    if (roleFilter) {
+      const dbRole = parseRoleKey(roleFilter);
+      params.push(dbRole);
+      conditions.push(`u."Role" = $${params.length}`);
+    }
+    if (search) {
+      params.push(`%${search}%`);
+      const p = `$${params.length}`;
+      conditions.push(
+        `(u."Username" ILIKE ${p} OR u."FullName" ILIKE ${p} OR u."Email" ILIKE ${p})`,
+      );
+    }
+
+    const whereClause = `WHERE ${conditions.join(' AND ')}`;
+    const countRow = await queryOne<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM app_users u ${whereClause}`,
+      params,
+    );
+    const totalCount = Number(countRow?.count ?? 0);
+
+    const rows = await query<DbUserJoinedRow>(
+      `SELECT u."Id", u."SchoolId", s."SchoolCode", s."SchoolName", s."Status" AS "SchoolStatus",
+              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone",
+              u."PasswordHash", u."Role", u."IsActive", u."MustChangePassword", u."LastLoginAtUtc"
+         FROM app_users u
+         LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
+         ${whereClause}
+         ORDER BY u."CreatedAtUtc" DESC
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, pageSize, (page - 1) * pageSize],
+    );
+
+    res.json({
+      items: rows.map(mapUserProfile),
+      totalCount,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
+    });
+  }),
+);
+
+usersRouter.post(
+  '/',
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const body = req.body ?? {};
+    const dbRole = parseRoleKey(String(body.role ?? ''));
+    if (!SCHOOL_CREATABLE_DB_ROLES.has(dbRole)) {
+      throw new HttpError(
+        403,
+        'School Admin can only issue credentials for Teacher, Student, Parent, HR, or Accountant accounts. School Admin logins are issued by Super Admin.',
+        'ROLE_PROVISION_FORBIDDEN',
+      );
+    }
+
+    const school = await queryOne<{
+      Id: string;
+      SchoolCode: string;
+      SchoolName: string;
+      Status: string;
+    }>(
+      'SELECT "Id", "SchoolCode", "SchoolName", "Status" FROM school_tenants WHERE "Id" = $1',
+      [schoolId],
+    );
+    if (!school) {
+      throw new HttpError(404, 'School tenant not found.', 'NOT_FOUND');
+    }
+
+    const username = String(body.username ?? '').trim();
+    const email = String(body.email ?? '').trim();
+    const fullName = String(body.fullName ?? '').trim();
+    const phone = body.phone ? String(body.phone).trim() : null;
+    const password = String(body.password ?? '');
+    const mustChangePassword = body.mustChangePassword !== undefined ? Boolean(body.mustChangePassword) : true;
+    const linkedEntityId = body.linkedEntityId ? String(body.linkedEntityId).trim() : null;
+
+    if (!username || !password || !fullName) {
+      throw new HttpError(400, 'Full name, username, and password are required.', 'VALIDATION_ERROR');
+    }
+
+    const normalized = username.toUpperCase();
+    const dup = await queryOne<{ Id: string }>(
+      'SELECT "Id" FROM app_users WHERE "NormalizedUsername" = $1 LIMIT 1',
+      [normalized],
+    );
+    if (dup) {
+      throw new HttpError(409, `Username '${username}' already exists.`, 'DUPLICATE_USERNAME');
+    }
+
+    const userId = crypto.randomUUID();
+    const now = new Date();
+    const passwordHash = await hashPassword(password);
+    const actor = req.currentUser!;
+
+    await withTransaction(async (client) => {
+      await query(
+        `INSERT INTO app_users (
+          "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "Phone",
+          "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedByUserId", "CreatedAtUtc"
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10,$11,$12)`,
+        [
+          userId,
+          schoolId,
+          username,
+          normalized,
+          email,
+          fullName,
+          phone,
+          passwordHash,
+          dbRole,
+          mustChangePassword,
+          actor.userId,
+          now,
+        ],
+        client,
+      );
+
+      if (linkedEntityId && /^[0-9a-f-]{36}$/i.test(linkedEntityId)) {
+        if (dbRole === 'Student') {
+          await query(
+            'UPDATE students SET "UserId" = $1, "UpdatedAtUtc" = $2 WHERE "Id" = $3 AND "SchoolId" = $4',
+            [userId, now, linkedEntityId, schoolId],
+            client,
+          );
+        } else if (dbRole === 'Parent') {
+          const st = await queryOne<{ Id: string; GuardianPhone: string }>(
+            'SELECT "Id", "GuardianPhone" FROM students WHERE "Id" = $1 AND "SchoolId" = $2',
+            [linkedEntityId, schoolId],
+            client,
+          );
+          if (st) {
+            const parentId = crypto.randomUUID();
+            await query(
+              `INSERT INTO parents ("Id", "SchoolId", "UserId", "FullName", "Phone", "Email", "CreatedAtUtc")
+               VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+              [parentId, schoolId, userId, fullName, phone || st.GuardianPhone, email, now],
+              client,
+            );
+            await query(
+              `INSERT INTO student_parents ("Id", "SchoolId", "StudentId", "ParentId", "Relationship", "IsPrimary", "CreatedAtUtc")
+               VALUES ($1,$2,$3,$4,'Guardian',true,$5)`,
+              [crypto.randomUUID(), schoolId, st.Id, parentId, now],
+              client,
+            );
+          }
+        }
+      }
+
+      await writeAuditLog(
+        {
+          actorUserId: actor.userId,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: `ISSUE_${dbRole.toUpperCase()}_CREDENTIALS`,
+          targetType: 'AppUser',
+          targetLabel: username,
+          schoolId: school.Id,
+          schoolName: school.SchoolName,
+          ipAddress: actor.ipAddress,
+        },
+        client,
+      );
+    });
+
+    res.json(
+      mapUserProfile({
+        Id: userId,
+        SchoolId: school.Id,
+        SchoolCode: school.SchoolCode,
+        SchoolName: school.SchoolName,
+        SchoolStatus: school.Status,
+        Username: username,
+        NormalizedUsername: normalized,
+        Email: email,
+        FullName: fullName,
+        Phone: phone,
+        PasswordHash: '',
+        Role: dbRole,
+        IsActive: true,
+        MustChangePassword: mustChangePassword,
+        LastLoginAtUtc: null,
+      }),
+    );
+  }),
+);
+
+usersRouter.put(
+  '/:userId',
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const userId = assertUuid(req.params.userId, 'userId');
+    const body = req.body ?? {};
+
+    const existing = await queryOne<DbUserJoinedRow>(
+      `SELECT u.*, s."SchoolCode", s."SchoolName", s."Status" AS "SchoolStatus"
+         FROM app_users u
+         LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
+        WHERE u."Id" = $1 AND u."SchoolId" = $2`,
+      [userId, schoolId],
+    );
+    if (!existing) {
+      throw new HttpError(404, 'User account not found in your school.', 'NOT_FOUND');
+    }
+    if (existing.Role === 'SuperAdmin' || existing.Role === 'Admin') {
+      throw new HttpError(
+        403,
+        'School Admin cannot modify Super Admin or School Admin credentials here.',
+        'FORBIDDEN',
+      );
+    }
+
+    const dbRole = parseRoleKey(String(body.role ?? ''));
+    if (!SCHOOL_CREATABLE_DB_ROLES.has(dbRole)) {
+      throw new HttpError(
+        403,
+        'Role must be teacher, student, parent, hr, or accountant.',
+        'FORBIDDEN',
+      );
+    }
+
+    const username = String(body.username ?? '').trim();
+    const email = String(body.email ?? '').trim();
+    const fullName = String(body.fullName ?? '').trim();
+    const phone = body.phone ? String(body.phone).trim() : null;
+    const normalized = username.toUpperCase();
+
+    const dup = await queryOne<{ Id: string }>(
+      'SELECT "Id" FROM app_users WHERE "Id" <> $1 AND "NormalizedUsername" = $2 LIMIT 1',
+      [userId, normalized],
+    );
+    if (dup) {
+      throw new HttpError(409, `Username '${username}' already exists.`, 'DUPLICATE_USERNAME');
+    }
+
+    const actor = req.currentUser!;
+    await withTransaction(async (client) => {
+      await query(
+        `UPDATE app_users
+            SET "Username" = $1, "NormalizedUsername" = $2, "Email" = $3,
+                "FullName" = $4, "Phone" = $5, "Role" = $6, "UpdatedAtUtc" = $7
+          WHERE "Id" = $8 AND "SchoolId" = $9`,
+        [username, normalized, email, fullName, phone, dbRole, new Date(), userId, schoolId],
+        client,
+      );
+      await writeAuditLog(
+        {
+          actorUserId: actor.userId,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: 'UPDATE_SCHOOL_USER',
+          targetType: 'AppUser',
+          targetLabel: username,
+          schoolId,
+          schoolName: existing.SchoolName,
+          ipAddress: actor.ipAddress,
+        },
+        client,
+      );
+    });
+
+    res.json(
+      mapUserProfile({
+        ...existing,
+        Username: username,
+        NormalizedUsername: normalized,
+        Email: email,
+        FullName: fullName,
+        Phone: phone,
+        Role: dbRole,
+      }),
+    );
+  }),
+);
+
+usersRouter.delete(
+  '/:userId',
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const userId = assertUuid(req.params.userId, 'userId');
+
+    const existing = await queryOne<{
+      Id: string;
+      Username: string;
+      Role: string;
+      SchoolName: string | null;
+    }>(
+      `SELECT u."Id", u."Username", u."Role", s."SchoolName"
+         FROM app_users u
+         LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
+        WHERE u."Id" = $1 AND u."SchoolId" = $2`,
+      [userId, schoolId],
+    );
+    if (!existing) {
+      throw new HttpError(404, 'User account not found in your school.', 'NOT_FOUND');
+    }
+    if (existing.Role === 'SuperAdmin' || existing.Role === 'Admin') {
+      throw new HttpError(
+        403,
+        'Cannot delete Super Admin or School Admin from school portal.',
+        'FORBIDDEN',
+      );
+    }
+
+    const actor = req.currentUser!;
+    await withTransaction(async (client) => {
+      await writeAuditLog(
+        {
+          actorUserId: actor.userId,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: 'DELETE_SCHOOL_USER',
+          targetType: 'AppUser',
+          targetLabel: existing.Username,
+          schoolId,
+          schoolName: existing.SchoolName,
+          ipAddress: actor.ipAddress,
+        },
+        client,
+      );
+      await query(
+        'DELETE FROM app_users WHERE "Id" = $1 AND "SchoolId" = $2',
+        [userId, schoolId],
+        client,
+      );
+    });
+
+    res.status(204).send();
+  }),
+);
+
+usersRouter.patch(
+  '/:userId/reset-password',
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const userId = assertUuid(req.params.userId, 'userId');
+    const newPassword = String(req.body?.newPassword ?? '');
+    const mustChangePassword = Boolean(req.body?.mustChangePassword);
+
+    if (newPassword.trim().length < 8) {
+      throw new HttpError(400, 'Password must be at least 8 characters.', 'WEAK_PASSWORD');
+    }
+
+    const existing = await queryOne<{
+      Id: string;
+      Username: string;
+      Role: string;
+      SchoolName: string | null;
+    }>(
+      `SELECT u."Id", u."Username", u."Role", s."SchoolName"
+         FROM app_users u
+         LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
+        WHERE u."Id" = $1 AND u."SchoolId" = $2`,
+      [userId, schoolId],
+    );
+    if (!existing) {
+      throw new HttpError(404, 'User account not found in your school.', 'NOT_FOUND');
+    }
+    if (existing.Role === 'SuperAdmin' || existing.Role === 'Admin') {
+      throw new HttpError(
+        403,
+        'School Admin cannot reset Super Admin or Admin passwords.',
+        'FORBIDDEN',
+      );
+    }
+
+    const nextHash = await hashPassword(newPassword);
+    const actor = req.currentUser!;
+    await withTransaction(async (client) => {
+      await query(
+        `UPDATE app_users
+            SET "PasswordHash" = $1, "MustChangePassword" = $2, "UpdatedAtUtc" = $3
+          WHERE "Id" = $4 AND "SchoolId" = $5`,
+        [nextHash, mustChangePassword, new Date(), userId, schoolId],
+        client,
+      );
+      await writeAuditLog(
+        {
+          actorUserId: actor.userId,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: 'RESET_SCHOOL_USER_PASSWORD',
+          targetType: 'AppUser',
+          targetLabel: existing.Username,
+          schoolId,
+          schoolName: existing.SchoolName,
+          ipAddress: actor.ipAddress,
+        },
+        client,
+      );
+    });
+
+    res.status(204).send();
+  }),
+);
+
+usersRouter.patch(
+  '/:userId/status',
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const userId = assertUuid(req.params.userId, 'userId');
+    const isActive = Boolean(req.body?.isActive);
+
+    const existing = await queryOne<{
+      Id: string;
+      Username: string;
+      Role: string;
+      SchoolName: string | null;
+    }>(
+      `SELECT u."Id", u."Username", u."Role", s."SchoolName"
+         FROM app_users u
+         LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
+        WHERE u."Id" = $1 AND u."SchoolId" = $2`,
+      [userId, schoolId],
+    );
+    if (!existing) {
+      throw new HttpError(404, 'User account not found in your school.', 'NOT_FOUND');
+    }
+    if (existing.Role === 'SuperAdmin' || existing.Role === 'Admin') {
+      throw new HttpError(
+        403,
+        'Cannot suspend Super Admin or School Admin from school portal.',
+        'FORBIDDEN',
+      );
+    }
+
+    const actor = req.currentUser!;
+    await withTransaction(async (client) => {
+      await query(
+        'UPDATE app_users SET "IsActive" = $1, "UpdatedAtUtc" = $2 WHERE "Id" = $3 AND "SchoolId" = $4',
+        [isActive, new Date(), userId, schoolId],
+        client,
+      );
+      await writeAuditLog(
+        {
+          actorUserId: actor.userId,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: isActive ? 'ACTIVATE_SCHOOL_USER' : 'SUSPEND_SCHOOL_USER',
+          targetType: 'AppUser',
+          targetLabel: existing.Username,
+          schoolId,
+          schoolName: existing.SchoolName,
+          ipAddress: actor.ipAddress,
+        },
+        client,
+      );
+    });
+
+    res.status(204).send();
+  }),
+);
+
+export const settingsRouter = Router();
+settingsRouter.use(requireAuth);
+
+settingsRouter.get(
+  '/school',
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = req.currentUser?.schoolId;
+    if (!schoolId) {
+      res.json({
+        id: '00000000-0000-0000-0000-000000000000',
+        schoolCode: 'PLATFORM',
+        schoolName: 'Digital Administration Desk',
+        portalTitle: 'Digital Administration Desk',
+        tagline: 'Multi-School Academic Platform',
+        address: 'Central Platform',
+        phone: '—',
+        email: 'support@schoolplatform.local',
+        currencyCode: 'NPR',
+        dateCalendarMode: 'BS',
+        activeSessionName: '2082/2083',
+      });
+      return;
+    }
+
+    const school = await queryOne<{
+      Id: string;
+      SchoolCode: string;
+      SchoolName: string;
+      PortalTitle: string;
+      Tagline: string;
+      Address: string;
+      Phone: string;
+      Email: string;
+      CurrencyCode: string;
+      DateCalendarMode: string;
+      ActiveSessionName: string;
+    }>('SELECT * FROM school_tenants WHERE "Id" = $1', [schoolId]);
+    if (!school) {
+      throw new HttpError(404, 'School settings not found.', 'NOT_FOUND');
+    }
+
+    res.json({
+      id: school.Id,
+      schoolCode: school.SchoolCode,
+      schoolName: school.SchoolName,
+      portalTitle: school.PortalTitle,
+      tagline: school.Tagline,
+      address: school.Address,
+      phone: school.Phone,
+      email: school.Email,
+      currencyCode: school.CurrencyCode,
+      dateCalendarMode: school.DateCalendarMode === 'AD' ? 'AD' : 'BS',
+      activeSessionName: school.ActiveSessionName,
+    });
+  }),
+);
+
+settingsRouter.put(
+  '/school',
+  requireRoles('admin'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const body = req.body ?? {};
+    const updated = await queryOne<{
+      Id: string;
+      SchoolCode: string;
+      SchoolName: string;
+      PortalTitle: string;
+      Tagline: string;
+      Address: string;
+      Phone: string;
+      Email: string;
+      CurrencyCode: string;
+      DateCalendarMode: string;
+      ActiveSessionName: string;
+    }>(
+      `UPDATE school_tenants
+          SET "SchoolName" = COALESCE(NULLIF($1,''), "SchoolName"),
+              "PortalTitle" = COALESCE(NULLIF($2,''), "PortalTitle"),
+              "Tagline" = COALESCE(NULLIF($3,''), "Tagline"),
+              "Address" = COALESCE(NULLIF($4,''), "Address"),
+              "Phone" = COALESCE(NULLIF($5,''), "Phone"),
+              "Email" = COALESCE(NULLIF($6,''), "Email"),
+              "CurrencyCode" = COALESCE(NULLIF($7,''), "CurrencyCode"),
+              "DateCalendarMode" = $8,
+              "ActiveSessionName" = COALESCE(NULLIF($9,''), "ActiveSessionName"),
+              "UpdatedAtUtc" = $10
+        WHERE "Id" = $11
+        RETURNING *`,
+      [
+        String(body.schoolName ?? '').trim(),
+        String(body.portalTitle ?? '').trim(),
+        String(body.tagline ?? '').trim(),
+        String(body.address ?? '').trim(),
+        String(body.phone ?? '').trim(),
+        String(body.email ?? '').trim(),
+        String(body.currencyCode ?? '').trim().toUpperCase(),
+        body.dateCalendarMode === 'AD' ? 'AD' : 'BS',
+        String(body.activeSessionName ?? '').trim(),
+        new Date(),
+        schoolId,
+      ],
+    );
+
+    if (!updated) {
+      throw new HttpError(404, 'School settings not found.', 'NOT_FOUND');
+    }
+
+    res.json({
+      id: updated.Id,
+      schoolCode: updated.SchoolCode,
+      schoolName: updated.SchoolName,
+      portalTitle: updated.PortalTitle,
+      tagline: updated.Tagline,
+      address: updated.Address,
+      phone: updated.Phone,
+      email: updated.Email,
+      currencyCode: updated.CurrencyCode,
+      dateCalendarMode: updated.DateCalendarMode === 'AD' ? 'AD' : 'BS',
+      activeSessionName: updated.ActiveSessionName,
+    });
+  }),
+);
+
+export const dashboardRouter = Router();
+dashboardRouter.use(requireAuth);
+
+dashboardRouter.get(
+  '/:role/summary',
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const requestedRole = String(req.params.role ?? '').trim().toLowerCase();
+    const actor = req.currentUser!;
+    if (actor.role !== requestedRole && actor.role !== 'admin') {
+      throw new HttpError(
+        403,
+        "You do not have permission to view another role's dashboard summary.",
+        'FORBIDDEN',
+      );
+    }
+
+    const schoolId = requireSchoolId(req);
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const monthStartStr = `${todayStr.slice(0, 7)}-01`;
+    const monthStartUtc = new Date(`${monthStartStr}T00:00:00.000Z`);
+
+    const metricsRow = await queryOne<{
+      totalStudents: string;
+      totalTeachers: string;
+      totalEmployees: string;
+      totalClasses: string;
+      pendingLeavesCount: string;
+      todayAttTotal: string;
+      todayAttPresent: string;
+      monthlyFeeCollection: string;
+      outstandingFeesTotal: string;
+      monthlyExpensesTotal: string;
+    }>(
+      `SELECT
+        (SELECT COUNT(*) FROM students WHERE "SchoolId" = $1 AND "Status" = 'Active')::text AS "totalStudents",
+        (SELECT COUNT(*) FROM app_users WHERE "SchoolId" = $1 AND "Role" = 'Teacher' AND "IsActive" = true)::text AS "totalTeachers",
+        (SELECT COUNT(*) FROM employees WHERE "SchoolId" = $1 AND "Status" = 'Active')::text AS "totalEmployees",
+        (SELECT COUNT(*) FROM class_rooms WHERE "SchoolId" = $1)::text AS "totalClasses",
+        (SELECT COUNT(*) FROM leave_requests WHERE "SchoolId" = $1 AND "Status" = 'Pending')::text AS "pendingLeavesCount",
+        (SELECT COUNT(*) FROM attendance_records WHERE "SchoolId" = $1 AND "AttendanceDate" = $2::date)::text AS "todayAttTotal",
+        (SELECT COUNT(*) FROM attendance_records WHERE "SchoolId" = $1 AND "AttendanceDate" = $2::date AND "Status" IN ('Present','Late'))::text AS "todayAttPresent",
+        COALESCE((SELECT SUM("Amount") FROM payment_records WHERE "SchoolId" = $1 AND "IsReversed" = false AND "PaidAtUtc" >= $3), 0)::text AS "monthlyFeeCollection",
+        COALESCE((SELECT SUM("BalanceAmount") FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" <> 'Void'), 0)::text AS "outstandingFeesTotal",
+        COALESCE((SELECT SUM("Amount") FROM expense_records WHERE "SchoolId" = $1 AND "ExpenseDate" >= $4::date), 0)::text AS "monthlyExpensesTotal"`,
+      [schoolId, todayStr, monthStartUtc, monthStartStr],
+    );
+
+    const attTotal = Number(metricsRow?.todayAttTotal ?? 0);
+    const attPresent = Number(metricsRow?.todayAttPresent ?? 0);
+    const todayAttendancePercent =
+      attTotal > 0 ? Math.round((attPresent * 1000) / attTotal) / 10 : null;
+
+    let linkedChildrenCount: number | null = null;
+    if (requestedRole === 'parent') {
+      const childRow = await queryOne<{ count: string }>(
+        `SELECT COUNT(*)::text AS count
+           FROM student_parents sp
+           JOIN parents p ON p."Id" = sp."ParentId"
+          WHERE p."UserId" = $1`,
+        [actor.userId],
+      );
+      linkedChildrenCount = Number(childRow?.count ?? 0);
+    }
+
+    const totalClasses = Number(metricsRow?.totalClasses ?? 0);
+    res.json({
+      totalStudents: Number(metricsRow?.totalStudents ?? 0),
+      totalTeachers: Number(metricsRow?.totalTeachers ?? 0),
+      totalEmployees: Number(metricsRow?.totalEmployees ?? 0),
+      totalClasses,
+      todayAttendancePercent,
+      pendingLeavesCount: Number(metricsRow?.pendingLeavesCount ?? 0),
+      monthlyFeeCollection: Number(metricsRow?.monthlyFeeCollection ?? 0),
+      outstandingFeesTotal: Number(metricsRow?.outstandingFeesTotal ?? 0),
+      monthlyExpensesTotal: Number(metricsRow?.monthlyExpensesTotal ?? 0),
+      assignedClassesCount: totalClasses,
+      pendingMarksEntries: null,
+      linkedChildrenCount,
+    });
+  }),
+);

@@ -1,0 +1,6 @@
+{
+  "name": "Digital Administration Desk — School Management System",
+  "description": "Role-based school management system modeled on Shree Bordwar / DAD Digital Administration Desk.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
