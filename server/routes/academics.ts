@@ -1270,6 +1270,194 @@ academicsRouter.delete(
   }),
 );
 
+academicsRouter.get(
+  '/teacher-performance',
+  requireRoles('teacher', 'admin', 'exam_section'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const classIdParam = req.query.classId ? String(req.query.classId).trim() : '';
+    const classId = classIdParam ? assertUuid(classIdParam, 'classId') : null;
+
+    const classes = await query<{ Id: string; Name: string }>(
+      `SELECT "Id", "Name" FROM class_rooms WHERE "SchoolId" = $1 ORDER BY "NumericGrade" ASC, "Name" ASC`,
+      [schoolId],
+    );
+
+    const targetClassId = classId || classes[0]?.Id || null;
+    if (!targetClassId) {
+      res.json({
+        classes: [],
+        selectedClassId: null,
+        overview: {
+          studentCount: 0,
+          averagePercent: 0,
+          passRatePercent: 0,
+          attendancePercent: 0,
+          absentMarksCount: 0,
+        },
+        subjectAverages: [],
+        studentRows: [],
+      });
+      return;
+    }
+
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+
+    const [subjectStats, studentStats, attStats] = await Promise.all([
+      query<{
+        SubjectId: string;
+        SubjectName: string;
+        Entries: string;
+        AvgPercent: string | null;
+        PassedCount: string;
+        AbsentCount: string;
+        HighestScore: string | null;
+        LowestScore: string | null;
+      }>(
+        `SELECT s."Id" AS "SubjectId", s."Name" AS "SubjectName",
+                COUNT(m."Id")::text AS "Entries",
+                AVG(CASE WHEN es."MaxMarks" > 0 AND m."IsAbsent" = false THEN (m."MarksObtained" * 100.0 / es."MaxMarks") END)::text AS "AvgPercent",
+                COUNT(*) FILTER (WHERE m."IsAbsent" = false AND m."MarksObtained" >= es."PassMarks")::text AS "PassedCount",
+                COUNT(*) FILTER (WHERE m."IsAbsent" = true)::text AS "AbsentCount",
+                MAX(CASE WHEN m."IsAbsent" = false THEN m."MarksObtained" END)::text AS "HighestScore",
+                MIN(CASE WHEN m."IsAbsent" = false THEN m."MarksObtained" END)::text AS "LowestScore"
+           FROM exam_marks m
+           JOIN exam_subjects es ON es."Id" = m."ExamSubjectId"
+           JOIN subjects s ON s."Id" = es."SubjectId"
+          WHERE m."SchoolId" = $1 AND es."ClassRoomId" = $2
+          GROUP BY s."Id", s."Name"
+          ORDER BY s."Name" ASC`,
+        [schoolId, targetClassId],
+      ),
+      query<{
+        StudentId: string;
+        StudentName: string;
+        AdmissionNo: string;
+        RollNo: string;
+        SectionName: string;
+        PhotoUrl: string | null;
+        Entries: string;
+        TotalObtained: string;
+        TotalMax: string;
+        PassedCount: string;
+        AbsentCount: string;
+      }>(
+        `SELECT st."Id" AS "StudentId",
+                (st."FirstName" || ' ' || st."LastName") AS "StudentName",
+                st."AdmissionNo",
+                COALESCE(st."RollNo", '') AS "RollNo",
+                COALESCE(sec."Name", '') AS "SectionName",
+                COALESCE(NULLIF(st."PhotoUrl", ''), u."PhotoUrl") AS "PhotoUrl",
+                COUNT(m."Id")::text AS "Entries",
+                COALESCE(SUM(CASE WHEN m."IsAbsent" = false THEN m."MarksObtained" ELSE 0 END), 0)::text AS "TotalObtained",
+                COALESCE(SUM(es."MaxMarks"), 0)::text AS "TotalMax",
+                COUNT(m."Id") FILTER (WHERE m."IsAbsent" = false AND m."MarksObtained" >= es."PassMarks")::text AS "PassedCount",
+                COUNT(m."Id") FILTER (WHERE m."IsAbsent" = true)::text AS "AbsentCount"
+           FROM students st
+           LEFT JOIN sections sec ON sec."Id" = st."SectionId"
+           LEFT JOIN app_users u ON u."Id" = st."UserId"
+           LEFT JOIN exam_marks m ON m."StudentId" = st."Id" AND m."SchoolId" = $1
+           LEFT JOIN exam_subjects es ON es."Id" = m."ExamSubjectId" AND es."ClassRoomId" = $2
+          WHERE st."SchoolId" = $1 AND st."ClassRoomId" = $2 AND st."Status" = 'Active'
+          GROUP BY st."Id", st."FirstName", st."LastName", st."AdmissionNo", st."RollNo", sec."Name", st."PhotoUrl", u."PhotoUrl"
+          ORDER BY st."FirstName" ASC, st."LastName" ASC`,
+        [schoolId, targetClassId],
+      ),
+      query<{ StudentId: string; Total: string; PresentLike: string }>(
+        `SELECT "StudentId",
+                COUNT(*)::text AS "Total",
+                COUNT(*) FILTER (WHERE "Status" IN ('Present', 'Late'))::text AS "PresentLike"
+           FROM attendance_records
+          WHERE "SchoolId" = $1 AND "ClassRoomId" = $2 AND "AttendanceDate" >= $3::date
+          GROUP BY "StudentId"`,
+        [schoolId, targetClassId, thirtyDaysAgo],
+      ),
+    ]);
+
+    const attMap = new Map(
+      attStats.map((a) => [
+        a.StudentId,
+        {
+          total: Number(a.Total),
+          presentLike: Number(a.PresentLike),
+        },
+      ]),
+    );
+
+    const mappedStudents = studentStats.map((st) => {
+      const entries = Number(st.Entries);
+      const totalObt = Number(st.TotalObtained);
+      const totalMax = Number(st.TotalMax);
+      const passed = Number(st.PassedCount);
+      const avgPct = totalMax > 0 ? Math.round((totalObt * 1000) / totalMax) / 10 : 0;
+      const att = attMap.get(st.StudentId);
+      const attPct =
+        att && att.total > 0 ? Math.round((att.presentLike * 1000) / att.total) / 10 : null;
+      return {
+        studentId: st.StudentId,
+        studentName: st.StudentName,
+        admissionNo: st.AdmissionNo,
+        rollNo: st.RollNo,
+        sectionName: st.SectionName,
+        photoUrl: st.PhotoUrl ?? null,
+        entriesCount: entries,
+        totalObtained: totalObt,
+        totalMax,
+        averagePercent: avgPct,
+        passRatePercent: entries > 0 ? Math.round((passed * 1000) / entries) / 10 : 0,
+        absentMarksCount: Number(st.AbsentCount),
+        attendancePercent: attPct,
+      };
+    });
+
+    const scoredStudents = mappedStudents.filter((s) => s.entriesCount > 0);
+    const totalEntriesAll = subjectStats.reduce((sum, s) => sum + Number(s.Entries), 0);
+    const totalPassedAll = subjectStats.reduce((sum, s) => sum + Number(s.PassedCount), 0);
+    const totalAbsentAll = subjectStats.reduce((sum, s) => sum + Number(s.AbsentCount), 0);
+    const totalAttAll = attStats.reduce((sum, a) => sum + Number(a.Total), 0);
+    const totalAttPresent = attStats.reduce((sum, a) => sum + Number(a.PresentLike), 0);
+
+    res.json({
+      classes: classes.map((c) => ({ id: c.Id, name: c.Name })),
+      selectedClassId: targetClassId,
+      overview: {
+        studentCount: mappedStudents.length,
+        averagePercent:
+          scoredStudents.length > 0
+            ? Math.round(
+                (scoredStudents.reduce((s, x) => s + x.averagePercent, 0) * 10) /
+                  scoredStudents.length,
+              ) / 10
+            : 0,
+        passRatePercent:
+          totalEntriesAll > 0
+            ? Math.round((totalPassedAll * 1000) / totalEntriesAll) / 10
+            : 0,
+        attendancePercent:
+          totalAttAll > 0 ? Math.round((totalAttPresent * 1000) / totalAttAll) / 10 : 0,
+        absentMarksCount: totalAbsentAll,
+      },
+      subjectAverages: subjectStats.map((s) => {
+        const entries = Number(s.Entries);
+        const passed = Number(s.PassedCount);
+        return {
+          subjectId: s.SubjectId,
+          subjectName: s.SubjectName,
+          entriesCount: entries,
+          averagePercent: s.AvgPercent ? Math.round(Number(s.AvgPercent) * 10) / 10 : 0,
+          passRatePercent: entries > 0 ? Math.round((passed * 1000) / entries) / 10 : 0,
+          absentCount: Number(s.AbsentCount),
+          highestScore: s.HighestScore !== null ? Number(s.HighestScore) : null,
+          lowestScore: s.LowestScore !== null ? Number(s.LowestScore) : null,
+        };
+      }),
+      studentRows: mappedStudents,
+    });
+  }),
+);
+
 // Homework
 export const homeworkRouter = Router();
 homeworkRouter.use(requireAuth);

@@ -130,5 +130,101 @@ export const financeService = {
   async deleteExpense(expenseId: string): Promise<void> {
     await axiosClient.delete(`/finance/expenses/${expenseId}`);
   },
+
+  async generateBulkInvoices(payload: {
+    title: string;
+    dueDate: string;
+    classRoomId?: string;
+    feeStructureIds?: string[];
+    grossAmount?: number;
+    discountAmount?: number;
+    skipDuplicates?: boolean;
+  }): Promise<{ createdCount: number; skippedCount: number; totalNetAmount: number }> {
+    const res = await axiosClient.post<{
+      createdCount: number;
+      skippedCount: number;
+      totalNetAmount: number;
+    }>('/finance/invoices/bulk', payload);
+    return res.data;
+  },
+
+  async reversePayment(
+    paymentId: string,
+    reason: string,
+  ): Promise<{
+    id: string;
+    receiptNo: string;
+    isReversed: boolean;
+    reversalReason: string;
+    reversedAt: string;
+  }> {
+    const res = await axiosClient.post(`/finance/payments/${paymentId}/reverse`, { reason });
+    return res.data;
+  },
+
+  async listDiscountRules(): Promise<
+    Array<{
+      id: string;
+      name: string;
+      category: string;
+      discountType: 'Percentage' | 'Fixed';
+      value: number;
+      description: string;
+      isActive: boolean;
+      createdAt: string;
+    }>
+  > {
+    const res = await axiosClient.get('/finance/discounts');
+    return res.data;
+  },
+
+  async listAppliedDiscounts(): Promise<
+    Array<{
+      id: string;
+      invoiceNo: string;
+      studentName: string;
+      admissionNo: string;
+      className: string;
+      title: string;
+      grossAmount: number;
+      discountAmount: number;
+      netAmount: number;
+      status: string;
+      dueDate: string;
+    }>
+  > {
+    const res = await axiosClient.get('/finance/discounts/applied');
+    return res.data;
+  },
+
+  async createDiscountRule(payload: {
+    name: string;
+    category: string;
+    discountType: 'Percentage' | 'Fixed';
+    value: number;
+    description?: string;
+  }) {
+    const res = await axiosClient.post('/finance/discounts', payload);
+    return res.data;
+  },
+
+  async updateDiscountRule(
+    ruleId: string,
+    payload: {
+      name: string;
+      category: string;
+      discountType: 'Percentage' | 'Fixed';
+      value: number;
+      description?: string;
+      isActive?: boolean;
+    },
+  ) {
+    const res = await axiosClient.put(`/finance/discounts/${ruleId}`, payload);
+    return res.data;
+  },
+
+  async deleteDiscountRule(ruleId: string): Promise<void> {
+    await axiosClient.delete(`/finance/discounts/${ruleId}`);
+  },
 };
 

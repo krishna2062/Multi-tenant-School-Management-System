@@ -12,6 +12,7 @@ import {
   Eye,
   FileSpreadsheet,
   GraduationCap,
+  IdCard,
   Pencil,
   Plus,
   Printer,
@@ -30,6 +31,7 @@ import { ToastContainer } from '../../components/common/ToastContainer';
 import { EmptyState } from '../../components/common/StateViews';
 import { StudentProfileModal } from '../../components/common/StudentProfileModal';
 import { PrintableResultModal } from '../../components/print/PrintableResultModal';
+import { PrintableIdCardModal } from '../../components/print/PrintableIdCardModal';
 import {
   PrintableAdmitCardModal,
   type AdmitCardStudentInfo,
@@ -1214,6 +1216,7 @@ export function ExamStudentsPage() {
   const [admitTarget, setAdmitTarget] = useState<StudentDto | null>(null);
   const [selectedExamId, setSelectedExamId] = useState('');
   const [admitLoading, setAdmitLoading] = useState(false);
+  const [idCardStudents, setIdCardStudents] = useState<StudentDto[]>([]);
   const [admitPrintData, setAdmitPrintData] = useState<{
     examinationName: string;
     student: AdmitCardStudentInfo;
@@ -1301,6 +1304,14 @@ export function ExamStudentsPage() {
           </button>
           <button
             type="button"
+            onClick={() => setIdCardStudents([s])}
+            className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-100"
+          >
+            <IdCard className="h-3 w-3" />
+            ID Card
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setAdmitTarget(s);
               if (!selectedExamId && exams[0]) setSelectedExamId(exams[0].id);
@@ -1320,6 +1331,18 @@ export function ExamStudentsPage() {
       expectedRole="exam_section"
       title="All Students Directory"
       subtitle={`Total ${totalCount} student records — click any student to view complete profile, attendance, results & leaves`}
+      actions={
+        rows.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => setIdCardStudents(rows)}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <IdCard className="h-4 w-4" />
+            Print ID Cards ({rows.length})
+          </button>
+        ) : undefined
+      }
     >
       <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
         <SearchBar
@@ -1455,6 +1478,12 @@ export function ExamStudentsPage() {
         examinationName={admitPrintData?.examinationName ?? ''}
         students={admitPrintData ? [admitPrintData.student] : []}
         routines={admitPrintData?.routines ?? []}
+      />
+      <PrintableIdCardModal
+        open={idCardStudents.length > 0}
+        onClose={() => setIdCardStudents([])}
+        students={idCardStudents}
+        school={schoolSettings}
       />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>

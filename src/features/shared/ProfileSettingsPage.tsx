@@ -10,6 +10,7 @@ import { FormField } from '../../components/forms/FormFields';
 import { ToastContainer } from '../../components/common/ToastContainer';
 import { useToastState } from '../../hooks/useToast';
 import { ROLE_PORTALS } from '../../lib/rbac';
+import { setAccessToken } from '../../lib/axiosClient';
 import { authService } from '../../services/authService';
 import { useAuth } from '../auth/AuthContext';
 
@@ -91,15 +92,19 @@ export function ProfileSettingsPage() {
 
   const onChangePassword = async (values: PasswordFormValues) => {
     try {
-      await authService.changePassword({
+      const res = await authService.changePassword({
         currentPassword: values.currentPassword,
         newPassword: values.newPassword,
       });
+      if (res && res.accessToken && res.user) {
+        setAccessToken(res.accessToken);
+        updateUser(res.user);
+      }
       reset();
       pushToast({
         variant: 'success',
         title: 'Password Updated',
-        description: 'Your account password has been updated.',
+        description: 'Your account password has been updated and your session refreshed.',
       });
     } catch (err) {
       pushToast({

@@ -165,6 +165,7 @@ export interface PayrollRecordDto {
   status: PayrollStatus;
   remarks: string;
   paidAt: string | null;
+  expenseRecordId?: string | null;
 }
 
 export interface HrReportSummaryDto {
@@ -449,6 +450,33 @@ export interface PaymentRecordDto {
   paidAt: string;
   collectedByName: string;
   isReversed: boolean;
+  reversalReason?: string | null;
+  reversedAt?: string | null;
+}
+
+export interface DiscountRuleDto {
+  id: string;
+  name: string;
+  category: string;
+  discountType: 'Percentage' | 'Fixed';
+  value: number;
+  description: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface AppliedDiscountDto {
+  id: string;
+  invoiceNo: string;
+  studentName: string;
+  admissionNo: string;
+  className: string;
+  title: string;
+  grossAmount: number;
+  discountAmount: number;
+  netAmount: number;
+  status: string;
+  dueDate: string;
 }
 
 export interface ExpenseRecordDto {

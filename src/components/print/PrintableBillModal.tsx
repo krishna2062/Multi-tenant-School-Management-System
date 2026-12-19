@@ -1,7 +1,7 @@
 import React from 'react';
 import { Printer, X } from 'lucide-react';
 import type { SchoolSettingsDto } from '../../types/auth';
-import { formatCurrency } from '../../lib/formatters';
+import { formatCurrency, formatDateByMode } from '../../lib/formatters';
 
 export interface PrintableBillData {
   documentType: 'INVOICE' | 'RECEIPT';
@@ -166,12 +166,16 @@ export const PrintableBillModal: React.FC<PrintableBillModalProps> = ({
                 </div>
                 <div className="text-xs text-slate-700">
                   <span className="text-slate-500">Date:</span>{' '}
-                  <span className="font-medium">{bill.date.slice(0, 10)}</span>
+                  <span className="font-medium">
+                    {formatDateByMode(bill.date, school?.dateCalendarMode, true)}
+                  </span>
                 </div>
                 {bill.dueDate && (
                   <div className="text-xs text-slate-700">
                     <span className="text-slate-500">Due Date:</span>{' '}
-                    <span className="font-medium">{bill.dueDate.slice(0, 10)}</span>
+                    <span className="font-medium">
+                      {formatDateByMode(bill.dueDate, school?.dateCalendarMode, true)}
+                    </span>
                   </div>
                 )}
                 {bill.secondaryNo && (

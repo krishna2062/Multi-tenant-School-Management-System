@@ -3,6 +3,7 @@ import { Printer, X } from 'lucide-react';
 import type { SchoolSettingsDto } from '../../types/auth';
 import type { ExamResultDto } from '../../types/domain';
 import { Avatar } from '../common/Avatar';
+import { formatDateByMode } from '../../lib/formatters';
 
 interface PrintableBulkResultsModalProps {
   open: boolean;
@@ -133,7 +134,9 @@ export const PrintableBulkResultsModal: React.FC<PrintableBulkResultsModalProps>
                 {result.examDate && (
                   <div>
                     <span className="text-slate-500">Exam Date:</span>{' '}
-                    <span className="font-semibold">{result.examDate}</span>
+                    <span className="font-semibold">
+                      {formatDateByMode(result.examDate, school?.dateCalendarMode, true)}
+                    </span>
                   </div>
                 )}
               </div>

@@ -260,7 +260,7 @@ usersRouter.put(
     if (!SCHOOL_CREATABLE_DB_ROLES.has(dbRole)) {
       throw new HttpError(
         403,
-        'Role must be teacher, student, parent, hr, or accountant.',
+        'Role must be teacher, student, parent, hr, accountant, or exam_section.',
         'FORBIDDEN',
       );
     }
@@ -774,6 +774,177 @@ dashboardRouter.get(
       assignedClassesCount: totalClasses,
       pendingMarksEntries: null,
       linkedChildrenCount,
+    });
+  }),
+);
+
+dashboardRouter.get(
+  '/reports-summary',
+  requireRoles('admin'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const today = new Date();
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    const sixMonthsAgo = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 5, 1));
+    const sixMonthsAgoStr = sixMonthsAgo.toISOString().slice(0, 10);
+
+    const [
+      classEnrollment,
+      attSummary,
+      examOverview,
+      monthlyPayments,
+      monthlyExpenses,
+      activityCounts,
+    ] = await Promise.all([
+      query<{
+        ClassId: string;
+        ClassName: string;
+        StudentCount: string;
+        MaleCount: string;
+        FemaleCount: string;
+      }>(
+        `SELECT c."Id" AS "ClassId", c."Name" AS "ClassName",
+                COUNT(st."Id") FILTER (WHERE st."Status" = 'Active')::text AS "StudentCount",
+                COUNT(st."Id") FILTER (WHERE st."Status" = 'Active' AND LOWER(COALESCE(st."Gender", '')) = 'male')::text AS "MaleCount",
+                COUNT(st."Id") FILTER (WHERE st."Status" = 'Active' AND LOWER(COALESCE(st."Gender", '')) = 'female')::text AS "FemaleCount"
+           FROM class_rooms c
+           LEFT JOIN students st ON st."ClassRoomId" = c."Id" AND st."SchoolId" = $1
+          WHERE c."SchoolId" = $1
+          GROUP BY c."Id", c."Name", c."NumericGrade"
+          ORDER BY c."NumericGrade" ASC, c."Name" ASC`,
+        [schoolId],
+      ),
+      queryOne<{
+        Total: string;
+        Present: string;
+        Absent: string;
+        Late: string;
+        Leave: string;
+      }>(
+        `SELECT COUNT(*)::text AS "Total",
+                COUNT(*) FILTER (WHERE "Status" = 'Present')::text AS "Present",
+                COUNT(*) FILTER (WHERE "Status" = 'Absent')::text AS "Absent",
+                COUNT(*) FILTER (WHERE "Status" = 'Late')::text AS "Late",
+                COUNT(*) FILTER (WHERE "Status" = 'Leave')::text AS "Leave"
+           FROM attendance_records
+          WHERE "SchoolId" = $1 AND "AttendanceDate" >= $2::date`,
+        [schoolId, thirtyDaysAgo],
+      ),
+      queryOne<{
+        TotalEntries: string;
+        PublishedEntries: string;
+        AvgPercent: string | null;
+        PassedCount: string;
+        FailedCount: string;
+      }>(
+        `SELECT COUNT(*)::text AS "TotalEntries",
+                COUNT(*) FILTER (WHERE COALESCE(m."IsPublished", false) = true)::text AS "PublishedEntries",
+                AVG(CASE WHEN es."MaxMarks" > 0 AND m."IsAbsent" = false THEN (m."MarksObtained" * 100.0 / es."MaxMarks") END)::text AS "AvgPercent",
+                COUNT(*) FILTER (WHERE m."IsAbsent" = false AND m."MarksObtained" >= es."PassMarks")::text AS "PassedCount",
+                COUNT(*) FILTER (WHERE m."IsAbsent" = true OR m."MarksObtained" < es."PassMarks")::text AS "FailedCount"
+           FROM exam_marks m
+           JOIN exam_subjects es ON es."Id" = m."ExamSubjectId"
+          WHERE m."SchoolId" = $1`,
+        [schoolId],
+      ),
+      query<{ Month: string; Total: string }>(
+        `SELECT TO_CHAR(DATE_TRUNC('month', "PaidAtUtc"), 'YYYY-MM') AS "Month",
+                COALESCE(SUM("Amount"), 0)::text AS "Total"
+           FROM payment_records
+          WHERE "SchoolId" = $1 AND "IsReversed" = false AND "PaidAtUtc" >= $2
+          GROUP BY 1 ORDER BY 1 ASC`,
+        [schoolId, sixMonthsAgo],
+      ),
+      query<{ Month: string; Total: string }>(
+        `SELECT TO_CHAR(DATE_TRUNC('month', "ExpenseDate"), 'YYYY-MM') AS "Month",
+                COALESCE(SUM("Amount"), 0)::text AS "Total"
+           FROM expense_records
+          WHERE "SchoolId" = $1 AND "ExpenseDate" >= $2::date
+          GROUP BY 1 ORDER BY 1 ASC`,
+        [schoolId, sixMonthsAgoStr],
+      ),
+      queryOne<{
+        HomeworkCount: string;
+        NoticeCount: string;
+        SubjectCount: string;
+        TimetableCount: string;
+        PendingLeaves: string;
+        ApprovedLeaves: string;
+        TotalBilled: string;
+        TotalCollected: string;
+        TotalDiscounts: string;
+        TotalExpenses: string;
+      }>(
+        `SELECT
+          (SELECT COUNT(*) FROM homeworks WHERE "SchoolId" = $1)::text AS "HomeworkCount",
+          (SELECT COUNT(*) FROM notices WHERE "SchoolId" = $1)::text AS "NoticeCount",
+          (SELECT COUNT(*) FROM subjects WHERE "SchoolId" = $1 AND "IsActive" = true)::text AS "SubjectCount",
+          (SELECT COUNT(*) FROM timetable_slots WHERE "SchoolId" = $1)::text AS "TimetableCount",
+          (SELECT COUNT(*) FROM leave_requests WHERE "SchoolId" = $1 AND "Status" = 'Pending')::text AS "PendingLeaves",
+          (SELECT COUNT(*) FROM leave_requests WHERE "SchoolId" = $1 AND "Status" = 'Approved')::text AS "ApprovedLeaves",
+          COALESCE((SELECT SUM("NetAmount") FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" <> 'Void'), 0)::text AS "TotalBilled",
+          COALESCE((SELECT SUM("Amount") FROM payment_records WHERE "SchoolId" = $1 AND "IsReversed" = false), 0)::text AS "TotalCollected",
+          COALESCE((SELECT SUM("DiscountAmount") FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" <> 'Void'), 0)::text AS "TotalDiscounts",
+          COALESCE((SELECT SUM("Amount") FROM expense_records WHERE "SchoolId" = $1), 0)::text AS "TotalExpenses"`,
+        [schoolId],
+      ),
+    ]);
+
+    const monthKeys: string[] = [];
+    for (let i = 5; i >= 0; i -= 1) {
+      const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - i, 1));
+      monthKeys.push(d.toISOString().slice(0, 7));
+    }
+    const payMap = new Map(monthlyPayments.map((r) => [r.Month, Number(r.Total)]));
+    const expMap = new Map(monthlyExpenses.map((r) => [r.Month, Number(r.Total)]));
+
+    const attTotal = Number(attSummary?.Total ?? 0);
+    const attPresentLike = Number(attSummary?.Present ?? 0) + Number(attSummary?.Late ?? 0);
+    const examTotal = Number(examOverview?.PassedCount ?? 0) + Number(examOverview?.FailedCount ?? 0);
+
+    res.json({
+      enrollmentByClass: classEnrollment.map((c) => ({
+        classId: c.ClassId,
+        className: c.ClassName,
+        studentCount: Number(c.StudentCount),
+        maleCount: Number(c.MaleCount),
+        femaleCount: Number(c.FemaleCount),
+      })),
+      attendance30d: {
+        total: attTotal,
+        present: Number(attSummary?.Present ?? 0),
+        absent: Number(attSummary?.Absent ?? 0),
+        late: Number(attSummary?.Late ?? 0),
+        leave: Number(attSummary?.Leave ?? 0),
+        ratePercent: attTotal > 0 ? Math.round((attPresentLike * 1000) / attTotal) / 10 : 0,
+      },
+      examSummary: {
+        totalEntries: Number(examOverview?.TotalEntries ?? 0),
+        publishedEntries: Number(examOverview?.PublishedEntries ?? 0),
+        averagePercent: examOverview?.AvgPercent ? Math.round(Number(examOverview.AvgPercent) * 10) / 10 : 0,
+        passedCount: Number(examOverview?.PassedCount ?? 0),
+        failedCount: Number(examOverview?.FailedCount ?? 0),
+        passRatePercent: examTotal > 0 ? Math.round((Number(examOverview?.PassedCount ?? 0) * 1000) / examTotal) / 10 : 0,
+      },
+      financeMonthly: monthKeys.map((m) => ({
+        month: m,
+        collected: payMap.get(m) ?? 0,
+        expenses: expMap.get(m) ?? 0,
+      })),
+      totals: {
+        totalBilled: Number(activityCounts?.TotalBilled ?? 0),
+        totalCollected: Number(activityCounts?.TotalCollected ?? 0),
+        totalDiscounts: Number(activityCounts?.TotalDiscounts ?? 0),
+        totalExpenses: Number(activityCounts?.TotalExpenses ?? 0),
+        homeworkCount: Number(activityCounts?.HomeworkCount ?? 0),
+        noticeCount: Number(activityCounts?.NoticeCount ?? 0),
+        subjectCount: Number(activityCounts?.SubjectCount ?? 0),
+        timetableCount: Number(activityCounts?.TimetableCount ?? 0),
+        pendingLeaves: Number(activityCounts?.PendingLeaves ?? 0),
+        approvedLeaves: Number(activityCounts?.ApprovedLeaves ?? 0),
+      },
     });
   }),
 );

@@ -599,6 +599,7 @@ superAdminRouter.delete(
       const tables = [
         'payment_records',
         'student_fee_invoices',
+        'discount_rules',
         'fee_structures',
         'expense_records',
         'payroll_records',
@@ -614,6 +615,7 @@ superAdminRouter.delete(
         'timetable_slots',
         'class_subjects',
         'leave_requests',
+        'notice_reads',
         'notices',
         'students',
         'parents',

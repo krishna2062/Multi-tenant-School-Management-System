@@ -1423,7 +1423,10 @@ export function HrPayrollPage() {
       await hrService.updatePayrollStatus(p.id, status);
       pushToast({
         variant: 'success',
-        title: `Status Updated to ${status}`,
+        title:
+          status === 'Paid'
+            ? 'Marked Paid & Synced to Finance Expenses'
+            : `Status Updated to ${status}`,
       });
       void loadPayroll();
     } catch (err) {
@@ -1498,9 +1501,16 @@ export function HrPayrollPage() {
       key: 'status',
       header: 'Status',
       render: (r) => (
-        <span className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${payrollBadgeClass(r.status)}`}>
-          {r.status === 'SubmittedToAccounts' ? 'Submitted' : r.status}
-        </span>
+        <div className="flex flex-col items-start gap-0.5">
+          <span className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${payrollBadgeClass(r.status)}`}>
+            {r.status === 'SubmittedToAccounts' ? 'Submitted' : r.status}
+          </span>
+          {r.status === 'Paid' && r.expenseRecordId && (
+            <span className="text-[10px] font-medium text-emerald-700">
+              Synced to Expense
+            </span>
+          )}
+        </div>
       ),
     },
     {

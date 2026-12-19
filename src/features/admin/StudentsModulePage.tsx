@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Eye, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Eye, IdCard, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { DataTable, type DataColumn } from '../../components/tables/DataTable';
 import { SearchBar } from '../../components/tables/SearchBar';
@@ -12,6 +12,7 @@ import { FormModal } from '../../components/common/FormModal';
 import { ToastContainer } from '../../components/common/ToastContainer';
 import { Avatar } from '../../components/common/Avatar';
 import { StudentProfileModal } from '../../components/common/StudentProfileModal';
+import { PrintableIdCardModal } from '../../components/print/PrintableIdCardModal';
 import { DatePickerField, FormField, SelectField } from '../../components/forms/FormFields';
 import { ImageUploadField } from '../../components/forms/ImageUploadField';
 import { useDebounce } from '../../hooks/useDebounce';
@@ -20,6 +21,7 @@ import { useToastState } from '../../hooks/useToast';
 import { schoolService } from '../../services/schoolService';
 import { studentsService } from '../../services/studentsService';
 import type { StudentDto } from '../../types/domain';
+import { useAuth } from '../auth/AuthContext';
 import { StudentAdmissionModal } from './StudentAdmissionModal';
 
 const portalLoginSchema = z
@@ -68,6 +70,7 @@ function generateTempPassword(): string {
 }
 
 export function StudentsModulePage() {
+  const { schoolSettings } = useAuth();
   const { toasts, pushToast, dismissToast } = useToastState();
   const { page, pageSize, setPage, setPageSize, resetPage } = usePagination(10);
   const [search, setSearch] = useState('');
@@ -84,6 +87,7 @@ export function StudentsModulePage() {
   const [credentialTarget, setCredentialTarget] = useState<StudentDto | null>(null);
   const [editPhotoUrl, setEditPhotoUrl] = useState<string | null>(null);
   const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
+  const [idCardStudents, setIdCardStudents] = useState<StudentDto[]>([]);
 
   const editForm = useForm<EditStudentValues>({
     resolver: zodResolver(editStudentSchema),
@@ -343,6 +347,14 @@ export function StudentsModulePage() {
           </button>
           <button
             type="button"
+            onClick={() => setIdCardStudents([s])}
+            className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-100"
+          >
+            <IdCard className="h-3 w-3" />
+            ID Card
+          </button>
+          <button
+            type="button"
             onClick={() => openEditStudent(s)}
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
@@ -376,14 +388,26 @@ export function StudentsModulePage() {
       title="Student Admissions & Directory"
       subtitle="Admit students, generate admission invoices, and manage Student & Parent portal accounts"
       actions={
-        <button
-          type="button"
-          onClick={() => setModalOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#2563eb] whitespace-nowrap shrink-0"
-        >
-          <Plus className="h-4 w-4" />
-          Admit Student &amp; Issue Account
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {rows.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setIdCardStudents(rows)}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+            >
+              <IdCard className="h-4 w-4" />
+              Print ID Cards ({rows.length})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setModalOpen(true)}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#2563eb]"
+          >
+            <Plus className="h-4 w-4" />
+            Admit Student &amp; Issue Account
+          </button>
+        </div>
       }
     >
       <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
@@ -719,6 +743,13 @@ export function StudentsModulePage() {
         studentId={profileStudentId}
         open={Boolean(profileStudentId)}
         onClose={() => setProfileStudentId(null)}
+      />
+
+      <PrintableIdCardModal
+        open={idCardStudents.length > 0}
+        onClose={() => setIdCardStudents([])}
+        students={idCardStudents}
+        school={schoolSettings}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

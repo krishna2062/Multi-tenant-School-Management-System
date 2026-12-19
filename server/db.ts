@@ -208,6 +208,30 @@ export async function bootstrapDatabase(): Promise<void> {
       "UpdatedAtUtc" timestamptz NULL,
       UNIQUE("EmployeeId", "PayrollMonth")
     )`,
+    `ALTER TABLE payment_records ADD COLUMN IF NOT EXISTS "ReversalReason" text NULL`,
+    `ALTER TABLE payment_records ADD COLUMN IF NOT EXISTS "ReversedAtUtc" timestamptz NULL`,
+    `ALTER TABLE payment_records ADD COLUMN IF NOT EXISTS "ReversedByUserId" uuid NULL`,
+    `ALTER TABLE payroll_records ADD COLUMN IF NOT EXISTS "ExpenseRecordId" uuid NULL`,
+    `CREATE TABLE IF NOT EXISTS notice_reads (
+      "Id" uuid PRIMARY KEY,
+      "SchoolId" uuid NULL,
+      "NoticeId" uuid NOT NULL REFERENCES notices("Id") ON DELETE CASCADE,
+      "UserId" uuid NOT NULL REFERENCES app_users("Id") ON DELETE CASCADE,
+      "ReadAtUtc" timestamptz NOT NULL DEFAULT now(),
+      UNIQUE("NoticeId", "UserId")
+    )`,
+    `CREATE TABLE IF NOT EXISTS discount_rules (
+      "Id" uuid PRIMARY KEY,
+      "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
+      "Name" text NOT NULL,
+      "Category" varchar(48) NOT NULL DEFAULT 'Scholarship',
+      "DiscountType" varchar(16) NOT NULL DEFAULT 'Percentage',
+      "Value" numeric(12,2) NOT NULL DEFAULT 0,
+      "Description" text NULL,
+      "IsActive" boolean NOT NULL DEFAULT true,
+      "CreatedAtUtc" timestamptz NOT NULL DEFAULT now(),
+      "UpdatedAtUtc" timestamptz NULL
+    )`,
     `CREATE INDEX IF NOT EXISTS "IX_class_subjects_SchoolId_ClassRoomId" ON class_subjects("SchoolId", "ClassRoomId")`,
     `CREATE INDEX IF NOT EXISTS "IX_exam_subjects_Exam_Class_Subject" ON exam_subjects("ExaminationId", "ClassRoomId", "SubjectId")`,
     `CREATE INDEX IF NOT EXISTS "IX_exam_routines_SchoolId_Exam_Class" ON exam_routines("SchoolId", "ExaminationId", "ClassRoomId")`,
@@ -215,6 +239,8 @@ export async function bootstrapDatabase(): Promise<void> {
     `CREATE INDEX IF NOT EXISTS "IX_employee_attendance_SchoolId_Date" ON employee_attendance("SchoolId", "AttendanceDate")`,
     `CREATE INDEX IF NOT EXISTS "IX_employee_documents_SchoolId_EmployeeId" ON employee_documents("SchoolId", "EmployeeId")`,
     `CREATE INDEX IF NOT EXISTS "IX_payroll_records_SchoolId_Month" ON payroll_records("SchoolId", "PayrollMonth")`,
+    `CREATE INDEX IF NOT EXISTS "IX_notice_reads_UserId_NoticeId" ON notice_reads("UserId", "NoticeId")`,
+    `CREATE INDEX IF NOT EXISTS "IX_discount_rules_SchoolId" ON discount_rules("SchoolId")`,
   ];
 
   for (const stmt of schemaStatements) {

@@ -470,19 +470,58 @@ authRouter.post(
       );
     }
 
+    const now = new Date();
+    const nextRefresh = generateRefreshToken(false);
+    const ip = getRequestIp(req);
     const nextHash = await hashPassword(newPassword);
+
     await withTransaction(async (client) => {
       await query(
         `UPDATE app_users
             SET "PasswordHash" = $1, "MustChangePassword" = false, "UpdatedAtUtc" = $2
           WHERE "Id" = $3`,
-        [nextHash, new Date(), user.Id],
+        [nextHash, now, user.Id],
         client,
       );
       await revokeAllUserRefreshTokens(user.Id, client);
+      await query(
+        `INSERT INTO refresh_tokens (
+          "Id", "UserId", "TokenHash", "ExpiresAtUtc", "CreatedByIp", "CreatedAtUtc"
+        ) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [crypto.randomUUID(), user.Id, nextRefresh.tokenHash, nextRefresh.expiresAtUtc, ip, now],
+        client,
+      );
     });
 
-    clearRefreshCookie(req, res);
-    res.status(204).send();
+    const refreshedUser = await queryOne<DbUserJoinedRow>(
+      `${USER_PROFILE_SELECT}
+        WHERE u."Id" = $1
+        LIMIT 1`,
+      [user.Id],
+    );
+    if (!refreshedUser) {
+      clearRefreshCookie(req, res);
+      res.status(204).send();
+      return;
+    }
+
+    const roleKey = toRoleKey(refreshedUser.Role);
+    const { token: accessToken, expiresAt } = signAccessToken({
+      id: refreshedUser.Id,
+      username: refreshedUser.Username,
+      email: refreshedUser.Email,
+      fullName: refreshedUser.FullName,
+      role: roleKey,
+      schoolId: refreshedUser.SchoolId,
+      schoolCode: refreshedUser.SchoolCode,
+      schoolName: refreshedUser.SchoolName,
+    });
+
+    setRefreshCookie(req, res, nextRefresh.rawToken, nextRefresh.expiresAtUtc);
+    res.json({
+      accessToken,
+      expiresAt,
+      user: mapUserProfile(refreshedUser),
+    });
   }),
 );

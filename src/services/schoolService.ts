@@ -24,6 +24,52 @@ export const schoolService = {
     return res.data;
   },
 
+  async getReportsSummary() {
+    const res = await axiosClient.get<{
+      enrollmentByClass: Array<{
+        classId: string;
+        className: string;
+        studentCount: number;
+        maleCount: number;
+        femaleCount: number;
+      }>;
+      attendance30d: {
+        total: number;
+        present: number;
+        absent: number;
+        late: number;
+        leave: number;
+        ratePercent: number;
+      };
+      examSummary: {
+        totalEntries: number;
+        publishedEntries: number;
+        averagePercent: number;
+        passedCount: number;
+        failedCount: number;
+        passRatePercent: number;
+      };
+      financeMonthly: Array<{
+        month: string;
+        collected: number;
+        expenses: number;
+      }>;
+      totals: {
+        totalBilled: number;
+        totalCollected: number;
+        totalDiscounts: number;
+        totalExpenses: number;
+        homeworkCount: number;
+        noticeCount: number;
+        subjectCount: number;
+        timetableCount: number;
+        pendingLeaves: number;
+        approvedLeaves: number;
+      };
+    }>('/dashboard/reports-summary');
+    return res.data;
+  },
+
   async listUsers(params: {
     page?: number;
     pageSize?: number;

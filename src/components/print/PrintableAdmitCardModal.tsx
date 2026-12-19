@@ -3,6 +3,7 @@ import { Printer, X } from 'lucide-react';
 import type { SchoolSettingsDto } from '../../types/auth';
 import type { ExamRoutineDto } from '../../types/domain';
 import { Avatar } from '../common/Avatar';
+import { formatDateByMode } from '../../lib/formatters';
 
 export interface AdmitCardStudentInfo {
   id: string;
@@ -168,7 +169,7 @@ export const PrintableAdmitCardModal: React.FC<PrintableAdmitCardModalProps> = (
                       studentRoutines.map((r) => (
                         <tr key={r.id}>
                           <td className="border border-slate-400 px-2.5 py-1.5 font-medium">
-                            {r.examDate}
+                            {formatDateByMode(r.examDate, school?.dateCalendarMode, true)}
                           </td>
                           <td className="border border-slate-400 px-2.5 py-1.5">
                             {r.startTime} – {r.endTime}

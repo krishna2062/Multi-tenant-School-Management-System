@@ -183,5 +183,47 @@ export const academicsService = {
   async deleteHomework(homeworkId: string): Promise<void> {
     await axiosClient.delete(`/homework/${homeworkId}`);
   },
+
+  async getTeacherPerformance(classId?: string) {
+    const res = await axiosClient.get<{
+      classes: Array<{ id: string; name: string }>;
+      selectedClassId: string | null;
+      overview: {
+        studentCount: number;
+        averagePercent: number;
+        passRatePercent: number;
+        attendancePercent: number;
+        absentMarksCount: number;
+      };
+      subjectAverages: Array<{
+        subjectId: string;
+        subjectName: string;
+        entriesCount: number;
+        averagePercent: number;
+        passRatePercent: number;
+        absentCount: number;
+        highestScore: number | null;
+        lowestScore: number | null;
+      }>;
+      studentRows: Array<{
+        studentId: string;
+        studentName: string;
+        admissionNo: string;
+        rollNo: string;
+        sectionName: string;
+        photoUrl: string | null;
+        entriesCount: number;
+        totalObtained: number;
+        totalMax: number;
+        averagePercent: number;
+        passRatePercent: number;
+        absentMarksCount: number;
+        attendancePercent: number | null;
+      }>;
+    }>('/academics/teacher-performance', {
+      params: classId ? { classId } : undefined,
+    });
+    return res.data;
+  },
 };
 

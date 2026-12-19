@@ -17,11 +17,14 @@ import {
   BarChart3,
   CheckCircle2,
   CreditCard,
+  Download,
+  Layers,
   Pencil,
   Percent,
   Plus,
   Printer,
   Receipt,
+  RotateCcw,
   Trash2,
   TrendingDown,
   Wallet,
@@ -37,10 +40,12 @@ import { EmptyState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
 import { StudentProfileModal } from '../../components/common/StudentProfileModal';
 import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
+import { BulkInvoiceModal } from '../../components/finance/BulkInvoiceModal';
 import { DatePickerField, FormField, SelectField } from '../../components/forms/FormFields';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useToastState } from '../../hooks/useToast';
-import { formatCurrency, formatDateShort } from '../../lib/formatters';
+import { formatCurrency, formatDateByMode, formatDateShort } from '../../lib/formatters';
+import { downloadCsv } from '../../lib/csvExport';
 import { financeService } from '../../services/financeService';
 import { schoolService } from '../../services/schoolService';
 import { studentsService } from '../../services/studentsService';
@@ -551,6 +556,7 @@ export function AccountantStudentFeesPage() {
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [payTarget, setPayTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StudentFeeInvoiceDto | null>(null);
@@ -837,14 +843,24 @@ export function AccountantStudentFeesPage() {
       title="Student Fee Records"
       subtitle="Search student invoices, collect fees, and update payment statuses"
       actions={
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
-        >
-          <Plus className="h-4 w-4" />
-          Generate Invoice
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBulkOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            Bulk Generate Bills
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
+          >
+            <Plus className="h-4 w-4" />
+            Generate Invoice
+          </button>
+        </div>
       }
     >
       <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
@@ -981,6 +997,22 @@ export function AccountantStudentFeesPage() {
         open={Boolean(profileStudentId)}
         onClose={() => setProfileStudentId(null)}
       />
+      <BulkInvoiceModal
+        open={bulkOpen}
+        onClose={() => setBulkOpen(false)}
+        currencyCode={schoolSettings.currencyCode}
+        onSuccess={(res) => {
+          pushToast({
+            variant: 'success',
+            title: 'Bulk Bills Generated',
+            description: `Created ${res.createdCount} bill(s) totaling ${formatCurrency(res.totalNetAmount, schoolSettings.currencyCode)}${res.skippedCount > 0 ? ` (${res.skippedCount} duplicate skipped)` : ''}.`,
+          });
+          void loadInvoices();
+        }}
+        onError={(message) =>
+          pushToast({ variant: 'error', title: 'Bulk Generation Failed', description: message })
+        }
+      />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
@@ -1088,8 +1120,12 @@ export function AccountantCollectionPage() {
 
 export function AccountantPaymentsPage() {
   const { schoolSettings } = useAuth();
+  const { toasts, pushToast, dismissToast } = useToastState();
   const [rows, setRows] = useState<PaymentRecordDto[]>([]);
   const [printBill, setPrintBill] = useState<PrintableBillData | null>(null);
+  const [reverseTarget, setReverseTarget] = useState<PaymentRecordDto | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reversing, setReversing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
@@ -1109,41 +1145,123 @@ export function AccountantPaymentsPage() {
     void loadPayments();
   }, [loadPayments]);
 
+  const handleConfirmReverse = async () => {
+    if (!reverseTarget) return;
+    const trimmed = reverseReason.trim();
+    if (trimmed.length < 3) {
+      pushToast({
+        variant: 'error',
+        title: 'Reason Required',
+        description: 'Please enter a reversal reason (at least 3 characters).',
+      });
+      return;
+    }
+    setReversing(true);
+    try {
+      await financeService.reversePayment(reverseTarget.id, trimmed);
+      pushToast({
+        variant: 'success',
+        title: 'Payment Reversed',
+        description: `Receipt ${reverseTarget.receiptNo} reversed and invoice balance recalculated.`,
+      });
+      setReverseTarget(null);
+      setReverseReason('');
+      void loadPayments();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Reversal Failed',
+        description: (err as { message?: string })?.message || 'Could not reverse payment.',
+      });
+    } finally {
+      setReversing(false);
+    }
+  };
+
   const cols: DataColumn<PaymentRecordDto>[] = [
     { key: 'receipt', header: 'Receipt No', render: (p) => <span className="font-mono text-xs">{p.receiptNo}</span> },
     { key: 'inv', header: 'Invoice No', render: (p) => p.invoiceNo },
     { key: 'student', header: 'Student', render: (p) => p.studentName },
-    { key: 'amt', header: 'Amount', align: 'right', render: (p) => formatCurrency(p.amount, schoolSettings.currencyCode) },
+    {
+      key: 'amt',
+      header: 'Amount',
+      align: 'right',
+      render: (p) => (
+        <span className={p.isReversed ? 'line-through text-slate-400' : 'font-semibold text-slate-900'}>
+          {formatCurrency(p.amount, schoolSettings.currencyCode)}
+        </span>
+      ),
+    },
     { key: 'method', header: 'Method', render: (p) => p.paymentMethod },
-    { key: 'date', header: 'Date', render: (p) => formatDateShort(p.paidAt) },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (p) =>
+        p.isReversed ? (
+          <div>
+            <span className="inline-flex rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
+              Reversed
+            </span>
+            {p.reversalReason && (
+              <p className="mt-0.5 max-w-[180px] truncate text-[10px] text-rose-600" title={p.reversalReason}>
+                {p.reversalReason}
+              </p>
+            )}
+          </div>
+        ) : (
+          <span className="inline-flex rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+            Valid
+          </span>
+        ),
+    },
+    {
+      key: 'date',
+      header: 'Date',
+      render: (p) => formatDateByMode(p.paidAt, schoolSettings.dateCalendarMode),
+    },
     {
       key: 'print',
-      header: 'Receipt',
+      header: 'Actions',
       render: (p) => (
-        <button
-          type="button"
-          onClick={() =>
-            setPrintBill({
-              documentType: 'RECEIPT',
-              documentNo: p.receiptNo,
-              secondaryNo: p.invoiceNo,
-              date: p.paidAt,
-              studentName: p.studentName,
-              admissionNo: p.admissionNo,
-              className: p.className,
-              title: p.invoiceTitle || 'School Fee Payment',
-              grossAmount: p.amount,
-              paidAmount: p.amount,
-              paymentMethod: p.paymentMethod,
-              collectedByName: p.collectedByName,
-              status: p.isReversed ? 'Reversed' : 'Paid',
-            })
-          }
-          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-        >
-          <Printer className="h-3.5 w-3.5" />
-          Print Receipt
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              setPrintBill({
+                documentType: 'RECEIPT',
+                documentNo: p.receiptNo,
+                secondaryNo: p.invoiceNo,
+                date: p.paidAt,
+                studentName: p.studentName,
+                admissionNo: p.admissionNo,
+                className: p.className,
+                title: p.invoiceTitle || 'School Fee Payment',
+                grossAmount: p.amount,
+                paidAmount: p.amount,
+                paymentMethod: p.paymentMethod,
+                collectedByName: p.collectedByName,
+                status: p.isReversed ? 'Reversed' : 'Paid',
+              })
+            }
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Print
+          </button>
+          {!p.isReversed && (
+            <button
+              type="button"
+              onClick={() => {
+                setReverseTarget(p);
+                setReverseReason('');
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reverse
+            </button>
+          )}
+        </div>
       ),
     },
   ];
@@ -1151,7 +1269,7 @@ export function AccountantPaymentsPage() {
     <DashboardLayout
       expectedRole="accountant"
       title="Payments & Receipts"
-      subtitle="Immutable payment history, reversal audit trail, and printable school receipts"
+      subtitle="Immutable payment history, audited reversal / refund trail, and printable school receipts"
     >
       <DataTable
         columns={cols}
@@ -1163,12 +1281,63 @@ export function AccountantPaymentsPage() {
         emptyTitle="No payment receipts recorded"
         emptyDescription="Every collected payment generates a sequential printable receipt entry here."
       />
+
+      <FormModal
+        isOpen={Boolean(reverseTarget)}
+        onClose={() => setReverseTarget(null)}
+        title={`Reverse Payment · ${reverseTarget?.receiptNo ?? ''}`}
+        subtitle={
+          reverseTarget
+            ? `${reverseTarget.studentName} · ${formatCurrency(reverseTarget.amount, schoolSettings.currencyCode)}`
+            : undefined
+        }
+      >
+        <div className="space-y-4">
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+            Reversing this receipt will keep it in the audit trail marked <strong>Reversed</strong> and
+            automatically recalculate the linked invoice balance.
+          </div>
+          <div>
+            <label htmlFor="reverse-reason" className="mb-1 block text-xs font-medium text-slate-700">
+              Reversal / Refund Reason <span className="text-red-500">*</span>
+            </label>
+            <textarea
+              id="reverse-reason"
+              rows={3}
+              value={reverseReason}
+              onChange={(e) => setReverseReason(e.target.value)}
+              placeholder="e.g., Duplicate payment entry / cheque bounced / parent refund issued"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setReverseTarget(null)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={reversing}
+              onClick={() => void handleConfirmReverse()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {reversing ? 'Reversing...' : 'Confirm Reversal'}
+            </button>
+          </div>
+        </div>
+      </FormModal>
+
       <PrintableBillModal
         open={Boolean(printBill)}
         onClose={() => setPrintBill(null)}
         bill={printBill}
         school={schoolSettings}
       />
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
 }
@@ -1346,17 +1515,473 @@ export function AccountantDuesPage() {
 }
 
 export function AccountantDiscountsPage() {
+  const { schoolSettings } = useAuth();
+  const { toasts, pushToast, dismissToast } = useToastState();
+  const [activeTab, setActiveTab] = useState<'rules' | 'applied'>('rules');
+  const [rules, setRules] = useState<Array<{
+    id: string;
+    name: string;
+    category: string;
+    discountType: 'Percentage' | 'Fixed';
+    value: number;
+    description: string;
+    isActive: boolean;
+    createdAt: string;
+  }>>([]);
+  const [applied, setApplied] = useState<Array<{
+    id: string;
+    invoiceNo: string;
+    studentName: string;
+    admissionNo: string;
+    className: string;
+    title: string;
+    grossAmount: number;
+    discountAmount: number;
+    netAmount: number;
+    status: string;
+    dueDate: string;
+  }>>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<(typeof rules)[number] | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<(typeof rules)[number] | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState('Scholarship');
+  const [discountType, setDiscountType] = useState<'Percentage' | 'Fixed'>('Percentage');
+  const [value, setValue] = useState('10');
+  const [description, setDescription] = useState('');
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [rulesData, appliedData] = await Promise.all([
+        financeService.listDiscountRules(),
+        financeService.listAppliedDiscounts(),
+      ]);
+      setRules(rulesData);
+      setApplied(appliedData);
+    } catch (err) {
+      setError((err as { message?: string })?.message || 'Failed to load discount rules.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const openCreate = () => {
+    setEditTarget(null);
+    setName('');
+    setCategory('Scholarship');
+    setDiscountType('Percentage');
+    setValue('10');
+    setDescription('');
+    setModalOpen(true);
+  };
+
+  const openEdit = (rule: (typeof rules)[number]) => {
+    setEditTarget(rule);
+    setName(rule.name);
+    setCategory(rule.category);
+    setDiscountType(rule.discountType);
+    setValue(String(rule.value));
+    setDescription(rule.description || '');
+    setModalOpen(true);
+  };
+
+  const handleSaveRule = async () => {
+    const numVal = Number(value);
+    if (!name.trim() || !Number.isFinite(numVal) || numVal < 0) {
+      pushToast({ variant: 'error', title: 'Invalid Input', description: 'Enter a valid rule name and non-negative value.' });
+      return;
+    }
+    if (discountType === 'Percentage' && numVal > 100) {
+      pushToast({ variant: 'error', title: 'Invalid Percentage', description: 'Percentage cannot exceed 100%.' });
+      return;
+    }
+    setSaving(true);
+    try {
+      if (editTarget) {
+        await financeService.updateDiscountRule(editTarget.id, {
+          name: name.trim(),
+          category: category.trim() || 'Scholarship',
+          discountType,
+          value: numVal,
+          description: description.trim(),
+          isActive: editTarget.isActive,
+        });
+        pushToast({ variant: 'success', title: 'Discount Rule Updated' });
+      } else {
+        await financeService.createDiscountRule({
+          name: name.trim(),
+          category: category.trim() || 'Scholarship',
+          discountType,
+          value: numVal,
+          description: description.trim(),
+        });
+        pushToast({ variant: 'success', title: 'Discount Rule Created' });
+      }
+      setModalOpen(false);
+      void loadData();
+    } catch (err) {
+      pushToast({ variant: 'error', title: 'Save Failed', description: (err as { message?: string })?.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleRule = async (rule: (typeof rules)[number]) => {
+    try {
+      await financeService.updateDiscountRule(rule.id, {
+        name: rule.name,
+        category: rule.category,
+        discountType: rule.discountType,
+        value: rule.value,
+        description: rule.description,
+        isActive: !rule.isActive,
+      });
+      pushToast({
+        variant: 'success',
+        title: rule.isActive ? 'Rule Disabled' : 'Rule Enabled',
+      });
+      void loadData();
+    } catch (err) {
+      pushToast({ variant: 'error', title: 'Update Failed', description: (err as { message?: string })?.message });
+    }
+  };
+
+  const handleDeleteRule = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await financeService.deleteDiscountRule(deleteTarget.id);
+      pushToast({ variant: 'success', title: 'Discount Rule Deleted' });
+      setDeleteTarget(null);
+      void loadData();
+    } catch (err) {
+      pushToast({ variant: 'error', title: 'Delete Failed', description: (err as { message?: string })?.message });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const totalWaived = applied.reduce((s, a) => s + Number(a.discountAmount || 0), 0);
+  const activeRuleCount = rules.filter((r) => r.isActive).length;
+
+  const handleExportCsv = () => {
+    if (activeTab === 'rules') {
+      downloadCsv(
+        'discount_rules',
+        ['Name', 'Category', 'Type', 'Value', 'Active', 'Description'],
+        rules.map((r) => [r.name, r.category, r.discountType, r.value, r.isActive ? 'Yes' : 'No', r.description]),
+      );
+    } else {
+      downloadCsv(
+        'applied_discounts_ledger',
+        ['Invoice No', 'Admission No', 'Student', 'Class', 'Title', 'Gross', 'Discount', 'Net', 'Status', 'Due Date'],
+        applied.map((a) => [a.invoiceNo, a.admissionNo, a.studentName, a.className, a.title, a.grossAmount, a.discountAmount, a.netAmount, a.status, a.dueDate]),
+      );
+    }
+  };
+
   return (
     <DashboardLayout
       expectedRole="accountant"
-      title="Discounts & Adjustments"
-      subtitle="Approved fee waivers, scholarships, and audited invoice adjustments"
+      title="Discounts & Scholarships"
+      subtitle="Manage reusable scholarship/discount policies and audit all waived invoice adjustments"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
+          >
+            <Plus className="h-4 w-4" />
+            Add Discount Rule
+          </button>
+        </div>
+      }
     >
-      <EmptyState
-        icon={<Percent className="h-5 w-5" />}
-        title="Invoice-Level Discounts Active"
-        description="Apply fee discounts directly when generating or editing student invoices in Student Fee Records."
+      <div className="space-y-5">
+        <div className="grid gap-4 sm:grid-cols-3">
+          <StatCard
+            label="Active Rules"
+            value={String(activeRuleCount)}
+            helperText={`${rules.length} total policies`}
+            icon={<Percent className="h-5 w-5" />}
+          />
+          <StatCard
+            label="Discounted Invoices"
+            value={String(applied.length)}
+            helperText="Invoices with waiver applied"
+            icon={<Receipt className="h-5 w-5" />}
+          />
+          <StatCard
+            label="Total Waived Amount"
+            value={formatCurrency(totalWaived, schoolSettings.currencyCode)}
+            helperText="Across all discounted bills"
+            icon={<Wallet className="h-5 w-5" />}
+          />
+        </div>
+
+        <div className="flex gap-2 border-b border-slate-200">
+          <button
+            type="button"
+            onClick={() => setActiveTab('rules')}
+            className={`border-b-2 px-4 py-2.5 text-xs font-semibold transition-colors ${
+              activeTab === 'rules'
+                ? 'border-[#0a3b54] text-[#0a3b54]'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Discount Rules ({rules.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('applied')}
+            className={`border-b-2 px-4 py-2.5 text-xs font-semibold transition-colors ${
+              activeTab === 'applied'
+                ? 'border-[#0a3b54] text-[#0a3b54]'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Applied Discounts Ledger ({applied.length})
+          </button>
+        </div>
+
+        {activeTab === 'rules' ? (
+          <DataTable
+            columns={[
+              {
+                key: 'name',
+                header: 'Rule Name',
+                render: (r) => (
+                  <div>
+                    <div className="font-semibold text-slate-900">{r.name}</div>
+                    {r.description && <div className="text-[11px] text-slate-500">{r.description}</div>}
+                  </div>
+                ),
+              },
+              { key: 'cat', header: 'Category', render: (r) => r.category },
+              {
+                key: 'val',
+                header: 'Benefit',
+                render: (r) => (
+                  <span className="font-mono text-xs font-semibold text-[#0a3b54]">
+                    {r.discountType === 'Percentage'
+                      ? `${r.value}%`
+                      : formatCurrency(r.value, schoolSettings.currencyCode)}
+                  </span>
+                ),
+              },
+              {
+                key: 'status',
+                header: 'Status',
+                render: (r) => (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleRule(r)}
+                    className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                      r.isActive
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-slate-200 bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    {r.isActive ? 'Active' : 'Disabled'}
+                  </button>
+                ),
+              },
+              {
+                key: 'actions',
+                header: 'Actions',
+                render: (r) => (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(r)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(r)}
+                      className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Delete
+                    </button>
+                  </div>
+                ),
+              },
+            ]}
+            rows={rules}
+            rowKey={(r) => r.id}
+            isLoading={loading}
+            error={error}
+            onRetry={() => void loadData()}
+            emptyTitle="No discount rules configured"
+            emptyDescription="Create scholarship, sibling, staff-ward, or merit discount rules for your school."
+          />
+        ) : (
+          <DataTable
+            columns={[
+              { key: 'inv', header: 'Invoice No', render: (a) => <span className="font-mono text-xs">{a.invoiceNo}</span> },
+              { key: 'student', header: 'Student', render: (a) => `${a.studentName} (${a.className})` },
+              { key: 'title', header: 'Bill Title', render: (a) => a.title },
+              { key: 'gross', header: 'Gross', align: 'right', render: (a) => formatCurrency(a.grossAmount, schoolSettings.currencyCode) },
+              {
+                key: 'disc',
+                header: 'Waived',
+                align: 'right',
+                render: (a) => (
+                  <span className="font-semibold text-emerald-700">
+                    -{formatCurrency(a.discountAmount, schoolSettings.currencyCode)}
+                  </span>
+                ),
+              },
+              { key: 'net', header: 'Net', align: 'right', render: (a) => formatCurrency(a.netAmount, schoolSettings.currencyCode) },
+              { key: 'status', header: 'Status', render: (a) => a.status },
+            ]}
+            rows={applied}
+            rowKey={(a) => a.id}
+            isLoading={loading}
+            error={error}
+            onRetry={() => void loadData()}
+            emptyTitle="No discounted invoices yet"
+            emptyDescription="Whenever an invoice includes a discount amount, it appears in this audited ledger."
+          />
+        )}
+      </div>
+
+      <FormModal
+        isOpen={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editTarget ? `Edit Rule · ${editTarget.name}` : 'Create Discount / Scholarship Rule'}
+      >
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="disc-name" className="mb-1 block text-xs font-medium text-slate-700">
+              Rule Name <span className="text-red-500">*</span>
+            </label>
+            <input
+              id="disc-name"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g., Merit Scholarship 25%"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="disc-cat" className="mb-1 block text-xs font-medium text-slate-700">
+                Category
+              </label>
+              <select
+                id="disc-cat"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+              >
+                <option value="Scholarship">Scholarship</option>
+                <option value="Sibling">Sibling Discount</option>
+                <option value="Staff Ward">Staff Ward</option>
+                <option value="Merit">Merit Award</option>
+                <option value="Need Based">Need Based</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="disc-type" className="mb-1 block text-xs font-medium text-slate-700">
+                Type
+              </label>
+              <select
+                id="disc-type"
+                value={discountType}
+                onChange={(e) => setDiscountType(e.target.value as 'Percentage' | 'Fixed')}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+              >
+                <option value="Percentage">Percentage (%)</option>
+                <option value="Fixed">Fixed Amount ({schoolSettings.currencyCode})</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label htmlFor="disc-val" className="mb-1 block text-xs font-medium text-slate-700">
+              Value ({discountType === 'Percentage' ? '%' : schoolSettings.currencyCode})
+            </label>
+            <input
+              id="disc-val"
+              type="number"
+              min="0"
+              step="0.01"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+            />
+          </div>
+          <div>
+            <label htmlFor="disc-desc" className="mb-1 block text-xs font-medium text-slate-700">
+              Eligibility Notes (Optional)
+            </label>
+            <textarea
+              id="disc-desc"
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="e.g., Awarded to top 3 rank holders each terminal exam"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSaveRule()}
+              className="rounded-lg bg-[#0a3b54] px-4 py-2 text-xs font-semibold text-white hover:bg-[#082f44] disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : editTarget ? 'Save Changes' : 'Create Rule'}
+            </button>
+          </div>
+        </div>
+      </FormModal>
+
+      <ConfirmationDialog
+        isOpen={Boolean(deleteTarget)}
+        title="Delete Discount Rule"
+        description={`Delete "${deleteTarget?.name ?? ''}"? Existing invoices keep their recorded discount amounts.`}
+        confirmLabel="Delete"
+        variant="danger"
+        isLoading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleDeleteRule()}
       />
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
 }

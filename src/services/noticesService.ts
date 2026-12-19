@@ -27,5 +27,14 @@ export const noticesService = {
   async deleteNotice(noticeId: string): Promise<void> {
     await axiosClient.delete(`/notices/${noticeId}`);
   },
+
+  async markAsRead(noticeId: string): Promise<void> {
+    await axiosClient.post(`/notices/${noticeId}/read`);
+  },
+
+  async markAllAsRead(): Promise<{ markedCount: number }> {
+    const res = await axiosClient.post<{ markedCount: number }>('/notices/read-all');
+    return res.data;
+  },
 };
 

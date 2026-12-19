@@ -42,6 +42,44 @@ export default defineConfig(() => {
         '@': path.resolve(rootDir, '.'),
       },
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /node_modules\/(react|react-dom|react-router|react-router-dom|scheduler)\//,
+              },
+              {
+                name: 'charts-vendor',
+                test: /node_modules\/(recharts|d3-|victory-vendor)\//,
+              },
+              {
+                name: 'forms-vendor',
+                test: /node_modules\/(react-hook-form|@hookform|zod)\//,
+              },
+              {
+                name: 'icons-vendor',
+                test: /node_modules\/lucide-react\//,
+              },
+              {
+                name: 'portal-admin',
+                test: /\/src\/features\/admin\//,
+              },
+              {
+                name: 'portal-staff',
+                test: /\/src\/features\/(hr|accountant|exam)\//,
+              },
+              {
+                name: 'portal-academic',
+                test: /\/src\/features\/(teacher|student|parent|superadmin)\//,
+              },
+            ],
+          },
+        },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.

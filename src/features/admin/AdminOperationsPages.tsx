@@ -3,6 +3,16 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   AlertCircle,
   BarChart3,
   Bell,
@@ -11,8 +21,10 @@ import {
   CheckCircle2,
   ClipboardCheck,
   CreditCard,
+  Download,
   FileSpreadsheet,
   KeyRound,
+  Layers,
   LayoutGrid,
   List,
   NotebookPen,
@@ -37,6 +49,7 @@ import { Avatar } from '../../components/common/Avatar';
 import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
 import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
 import { PrintableResultModal } from '../../components/print/PrintableResultModal';
+import { BulkInvoiceModal } from '../../components/finance/BulkInvoiceModal';
 import {
   DatePickerField,
   FormField,
@@ -47,12 +60,14 @@ import { ImageUploadField } from '../../components/forms/ImageUploadField';
 import { MarksEntryPanel } from '../shared/MarksEntryPanel';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useToastState } from '../../hooks/useToast';
+import { downloadCsv } from '../../lib/csvExport';
 import { academicsService } from '../../services/academicsService';
 import { attendanceService } from '../../services/attendanceService';
 import { examsService } from '../../services/examsService';
 import { financeService } from '../../services/financeService';
 import { hrService } from '../../services/hrService';
 import { noticesService } from '../../services/noticesService';
+import { schoolService } from '../../services/schoolService';
 import { studentsService } from '../../services/studentsService';
 import type {
   AttendanceRecordDto,
@@ -2028,6 +2043,7 @@ export function AdminFinancePage() {
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [payTarget, setPayTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StudentFeeInvoiceDto | null>(null);
@@ -2447,15 +2463,23 @@ export function AdminFinancePage() {
           <button
             type="button"
             onClick={openCreateExpense}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <Plus className="h-3.5 w-3.5" />
             Record Expense
           </button>
           <button
             type="button"
+            onClick={() => setBulkOpen(true)}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            Bulk Generate Bills
+          </button>
+          <button
+            type="button"
             onClick={() => setCreateOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] whitespace-nowrap shrink-0"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
           >
             <Plus className="h-4 w-4" />
             Generate Invoice
@@ -2737,6 +2761,22 @@ export function AdminFinancePage() {
         bill={printBill}
         school={schoolSettings}
       />
+      <BulkInvoiceModal
+        open={bulkOpen}
+        onClose={() => setBulkOpen(false)}
+        currencyCode={schoolSettings.currencyCode}
+        onSuccess={(res) => {
+          pushToast({
+            variant: 'success',
+            title: 'Bulk Bills Generated',
+            description: `Created ${res.createdCount} bill(s) totaling ${formatCurrency(res.totalNetAmount, schoolSettings.currencyCode)}${res.skippedCount > 0 ? ` (${res.skippedCount} duplicate skipped)` : ''}.`,
+          });
+          void loadFinance();
+        }}
+        onError={(message) =>
+          pushToast({ variant: 'error', title: 'Bulk Generation Failed', description: message })
+        }
+      />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
@@ -2942,43 +2982,306 @@ export function AdminNoticesPage() {
 }
 
 export function AdminReportsPage() {
-  const reports = [
-    { title: 'Student Enrollment Report', desc: 'Class/section enrollment breakdown by academic year', icon: Users },
-    { title: 'Monthly Attendance Report', desc: 'Student and staff attendance percentage summaries', icon: ClipboardCheck },
-    { title: 'Examination Performance Report', desc: 'Pass rates, subject averages, and grade distributions', icon: FileSpreadsheet },
-    { title: 'Fee Collection & Dues Report', desc: 'Daily collection totals, pending balances, and expense summary', icon: Wallet },
-    { title: 'Homework Completion Report', desc: 'Assignment submission coverage across classes', icon: NotebookPen },
-    { title: 'Academic Curriculum Report', desc: 'Subjects and teacher workload assignments', icon: BookOpen },
-    { title: 'Timetable Utilization Report', desc: 'Room and faculty period allocation matrix', icon: CalendarClock },
-    { title: 'Notice Delivery Audit', desc: 'Published announcements by role audience', icon: Bell },
-  ];
+  const { schoolSettings } = useAuth();
+  const { toasts, pushToast, dismissToast } = useToastState();
+  const [summary, setSummary] = useState<Awaited<ReturnType<typeof schoolService.getReportsSummary>> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<string | null>(null);
+
+  const loadReports = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setSummary(await schoolService.getReportsSummary());
+    } catch (err) {
+      setError((err as { message?: string })?.message || 'Failed to load live reports.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadReports();
+  }, [loadReports]);
+
+  const exportEnrollment = () => {
+    if (!summary) return;
+    downloadCsv(
+      'enrollment_by_class',
+      ['Class', 'Total Students', 'Male', 'Female'],
+      summary.enrollmentByClass.map((c) => [c.className, c.studentCount, c.maleCount, c.femaleCount]),
+    );
+  };
+
+  const exportFinanceMonthly = () => {
+    if (!summary) return;
+    downloadCsv(
+      'finance_monthly_summary',
+      ['Month', 'Collected', 'Expenses', 'Net Cashflow'],
+      summary.financeMonthly.map((m) => [m.month, m.collected, m.expenses, m.collected - m.expenses]),
+    );
+  };
+
+  const exportInvoicesCsv = async () => {
+    setExporting('invoices');
+    try {
+      const res = await financeService.listInvoices({ page: 1, pageSize: 500 });
+      downloadCsv(
+        'invoices_ledger',
+        ['Invoice No', 'Admission No', 'Student', 'Class', 'Title', 'Due Date', 'Gross', 'Discount', 'Net', 'Paid', 'Balance', 'Status'],
+        res.items.map((i) => [i.invoiceNo, i.admissionNo, i.studentName, i.className, i.title, i.dueDate, i.grossAmount, i.discountAmount, i.netAmount, i.paidAmount, i.balanceAmount, i.status]),
+      );
+    } catch (err) {
+      pushToast({ variant: 'error', title: 'Export Failed', description: (err as { message?: string })?.message });
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const exportStudentsCsv = async () => {
+    setExporting('students');
+    try {
+      const res = await studentsService.listStudents({ page: 1, pageSize: 500 });
+      downloadCsv(
+        'students_directory',
+        ['Admission No', 'First Name', 'Last Name', 'Gender', 'DOB', 'Class', 'Section', 'Roll No', 'Guardian', 'Phone', 'Status'],
+        res.items.map((s) => [s.admissionNo, s.firstName, s.lastName, s.gender, s.dateOfBirth, s.className, s.sectionName, s.rollNo, s.guardianName, s.guardianPhone, s.status]),
+      );
+    } catch (err) {
+      pushToast({ variant: 'error', title: 'Export Failed', description: (err as { message?: string })?.message });
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const exportExamSummary = () => {
+    if (!summary) return;
+    downloadCsv(
+      'exam_summary',
+      ['Metric', 'Value'],
+      [
+        ['Total Mark Entries', summary.examSummary.totalEntries],
+        ['Published Entries', summary.examSummary.publishedEntries],
+        ['Average %', summary.examSummary.averagePercent],
+        ['Passed Count', summary.examSummary.passedCount],
+        ['Failed Count', summary.examSummary.failedCount],
+        ['Pass Rate %', summary.examSummary.passRatePercent],
+      ],
+    );
+  };
+
   return (
     <DashboardLayout
       expectedRole="admin"
       title="Reports & Analytics"
-      subtitle="Database-backed school reports with date, session, and class filters"
+      subtitle="Live PostgreSQL school analytics with downloadable CSV reports"
+      actions={
+        <button
+          type="button"
+          onClick={() => void loadReports()}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Refresh Data
+        </button>
+      }
     >
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {reports.map((rep) => {
-          const Icon = rep.icon;
-          return (
-            <div key={rep.title} className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0a3b54]/10 text-[#0a3b54]">
-                  <Icon className="h-4 w-4" />
+      {error ? (
+        <EmptyState
+          icon={<AlertCircle className="h-5 w-5" />}
+          title="Could not load reports"
+          description={error}
+        />
+      ) : loading || !summary ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
+          Aggregating live school reports...
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+            <StatCard
+              label="30d Attendance"
+              value={`${summary.attendance30d.ratePercent.toFixed(1)}%`}
+              helperText={`${summary.attendance30d.total} logs`}
+              icon={<ClipboardCheck className="h-4 w-4" />}
+            />
+            <StatCard
+              label="Exam Average"
+              value={`${summary.examSummary.averagePercent.toFixed(1)}%`}
+              helperText={`${summary.examSummary.publishedEntries} published`}
+              icon={<FileSpreadsheet className="h-4 w-4" />}
+            />
+            <StatCard
+              label="Pass Rate"
+              value={`${summary.examSummary.passRatePercent.toFixed(1)}%`}
+              helperText={`${summary.examSummary.passedCount} pass / ${summary.examSummary.failedCount} fail`}
+              icon={<BarChart3 className="h-4 w-4" />}
+            />
+            <StatCard
+              label="Collected"
+              value={formatCurrency(summary.totals.totalCollected, schoolSettings.currencyCode)}
+              helperText={`of ${formatCurrency(summary.totals.totalBilled, schoolSettings.currencyCode)}`}
+              icon={<Wallet className="h-4 w-4" />}
+            />
+            <StatCard
+              label="Expenses"
+              value={formatCurrency(summary.totals.totalExpenses, schoolSettings.currencyCode)}
+              helperText="Total recorded spend"
+              icon={<TrendingDown className="h-4 w-4" />}
+            />
+            <StatCard
+              label="Discounts"
+              value={formatCurrency(summary.totals.totalDiscounts, schoolSettings.currencyCode)}
+              helperText="Fee waivers granted"
+              icon={<CreditCard className="h-4 w-4" />}
+            />
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">Enrollment by Class</h3>
+                  <p className="text-xs text-slate-500">Male &amp; female active student distribution</p>
                 </div>
-                <h3 className="text-sm font-semibold text-slate-900">{rep.title}</h3>
+                <button
+                  type="button"
+                  onClick={exportEnrollment}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3 w-3" />
+                  CSV
+                </button>
               </div>
-              <p className="mt-2.5 text-xs text-slate-600">{rep.desc}</p>
+              {summary.enrollmentByClass.length === 0 ? (
+                <p className="py-12 text-center text-xs text-slate-500">No classes found yet.</p>
+              ) : (
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={summary.enrollmentByClass} margin={{ top: 8, right: 12, left: -12, bottom: 8 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="className" tick={{ fontSize: 11 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Bar dataKey="maleCount" name="Male" stackId="a" fill="#0a3b54" />
+                      <Bar dataKey="femaleCount" name="Female" stackId="a" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
             </div>
-          );
-        })}
-      </div>
-      <EmptyState
-        icon={<BarChart3 className="h-5 w-5" />}
-        title="Live PostgreSQL Reporting Ready"
-        description="School metrics, attendance registers, fee ledgers, and exam mark sheets aggregate directly from your connected Supabase database."
-      />
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    6-Month Collection vs Expenses
+                  </h3>
+                  <p className="text-xs text-slate-500">Cash inflow compared to recorded school spend</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={exportFinanceMonthly}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3 w-3" />
+                  CSV
+                </button>
+              </div>
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={summary.financeMonthly} margin={{ top: 8, right: 12, left: -6, bottom: 8 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip formatter={(value) => formatCurrency(Number(value), schoolSettings.currencyCode)} />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Bar dataKey="collected" name="Collected" fill="#10b981" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="expenses" name="Expenses" fill="#f43f5e" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center gap-2 text-slate-500">
+                <NotebookPen className="h-4 w-4 text-[#0a3b54]" />
+                <span className="text-xs font-medium">Homework Posted</span>
+              </div>
+              <p className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">{summary.totals.homeworkCount}</p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center gap-2 text-slate-500">
+                <BookOpen className="h-4 w-4 text-[#0a3b54]" />
+                <span className="text-xs font-medium">Active Subjects</span>
+              </div>
+              <p className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">{summary.totals.subjectCount}</p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center gap-2 text-slate-500">
+                <CalendarClock className="h-4 w-4 text-[#0a3b54]" />
+                <span className="text-xs font-medium">Timetable Slots</span>
+              </div>
+              <p className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">{summary.totals.timetableCount}</p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center gap-2 text-slate-500">
+                <Bell className="h-4 w-4 text-[#0a3b54]" />
+                <span className="text-xs font-medium">Notices &amp; Leaves</span>
+              </div>
+              <p className="mt-2 text-sm font-semibold text-slate-900 tabular-nums">
+                {summary.totals.noticeCount} notices · {summary.totals.pendingLeaves} pending leaves
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <h3 className="text-sm font-semibold text-slate-900">Downloadable CSV Reports</h3>
+            <p className="mt-0.5 mb-4 text-xs text-slate-500">
+              Export live database records cleanly into Excel / Google Sheets compatible CSV files.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {[
+                { key: 'enrollment', label: 'Enrollment Summary', desc: 'Class-wise male/female student counts', icon: Users, onClick: exportEnrollment },
+                { key: 'students', label: 'Students Directory', desc: 'Complete roster with DOB, guardian & status', icon: Users, onClick: () => void exportStudentsCsv() },
+                { key: 'finance', label: 'Monthly Finance Summary', desc: '6-month fee collection vs expenses', icon: Wallet, onClick: exportFinanceMonthly },
+                { key: 'invoices', label: 'Invoices Ledger', desc: 'All bills with discounts, paid & due balance', icon: CreditCard, onClick: () => void exportInvoicesCsv() },
+                { key: 'exam', label: 'Exam Performance Summary', desc: 'Pass rate, averages, and published counts', icon: FileSpreadsheet, onClick: exportExamSummary },
+              ].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    disabled={exporting === item.key}
+                    onClick={item.onClick}
+                    className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 text-left transition-colors hover:border-[#0a3b54] hover:bg-white disabled:opacity-60"
+                  >
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#0a3b54]/10 text-[#0a3b54]">
+                      <Icon className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-900">{item.label}</span>
+                        <Download className="h-3.5 w-3.5 shrink-0 text-[#0a3b54]" />
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        {exporting === item.key ? 'Preparing CSV...' : item.desc}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
 }

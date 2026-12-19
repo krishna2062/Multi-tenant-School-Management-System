@@ -4,10 +4,20 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   BookOpen,
   CalendarClock,
   CalendarOff,
   ClipboardCheck,
+  Download,
   Eye,
   FileSpreadsheet,
   NotebookPen,
@@ -40,7 +50,8 @@ import {
   TextareaField,
 } from '../../components/forms/FormFields';
 import { useToastState } from '../../hooks/useToast';
-import { formatCount, formatDateShort } from '../../lib/formatters';
+import { formatCount, formatDateShort, formatPercent } from '../../lib/formatters';
+import { downloadCsv } from '../../lib/csvExport';
 import { academicsService } from '../../services/academicsService';
 import { attendanceService } from '../../services/attendanceService';
 import { examsService } from '../../services/examsService';
@@ -971,16 +982,302 @@ export function TeacherMarksPage() {
 }
 
 export function TeacherPerformancePage() {
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<Awaited<ReturnType<typeof academicsService.getTeacherPerformance>> | null>(null);
+  const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
+
+  const loadPerformance = useCallback(async (classId?: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await academicsService.getTeacherPerformance(classId || undefined);
+      setData(res);
+      if (!classId && res.selectedClassId) {
+        setSelectedClassId(res.selectedClassId);
+      }
+    } catch (err) {
+      setError((err as { message?: string })?.message || 'Failed to load class performance analytics.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPerformance();
+  }, [loadPerformance]);
+
+  const handleClassChange = (nextClassId: string) => {
+    setSelectedClassId(nextClassId);
+    void loadPerformance(nextClassId);
+  };
+
+  const handleExportCsv = () => {
+    if (!data || data.studentRows.length === 0) return;
+    downloadCsv(
+      `class_performance_${data.selectedClassId || 'all'}`,
+      ['Admission No', 'Roll No', 'Student Name', 'Section', 'Entries', 'Obtained', 'Max Marks', 'Average %', 'Pass Rate %', 'Absent Marks', 'Attendance 30d %'],
+      data.studentRows.map((r) => [
+        r.admissionNo,
+        r.rollNo,
+        r.studentName,
+        r.sectionName,
+        r.entriesCount,
+        r.totalObtained,
+        r.totalMax,
+        r.averagePercent,
+        r.passRatePercent,
+        r.absentMarksCount,
+        r.attendancePercent ?? '',
+      ]),
+    );
+  };
+
+  const selectedClassName =
+    data?.classes.find((c) => c.id === (selectedClassId || data.selectedClassId))?.name || '';
+
   return (
     <DashboardLayout
       expectedRole="teacher"
       title="Student Performance"
-      subtitle="Subject-level score distributions and attendance correlations for your classes"
+      subtitle="Subject-level score distributions and 30-day attendance correlations for your classes"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          {data && data.classes.length > 0 && (
+            <select
+              aria-label="Select class"
+              value={selectedClassId || data.selectedClassId || ''}
+              onChange={(e) => handleClassChange(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            >
+              {data.classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            disabled={!data || data.studentRows.length === 0}
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
+        </div>
+      }
     >
-      <EmptyState
-        icon={<TrendingUp className="h-5 w-5" />}
-        title="No performance data yet"
-        description="Analytics generate automatically from published exam marks and attendance records."
+      {error ? (
+        <ErrorState message={error} onRetry={() => void loadPerformance(selectedClassId)} />
+      ) : loading && !data ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
+          Loading performance analytics...
+        </div>
+      ) : !data || data.classes.length === 0 ? (
+        <EmptyState
+          icon={<TrendingUp className="h-5 w-5" />}
+          title="No assigned classes found"
+          description="Once classes are assigned to you in the timetable or as class teacher, analytics will appear here."
+        />
+      ) : (
+        <div className="space-y-6">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <StatCard
+              label="Students in Class"
+              value={formatCount(data.overview.studentCount)}
+              helperText={selectedClassName}
+              icon={<BookOpen className="h-5 w-5" />}
+            />
+            <StatCard
+              label="Class Average"
+              value={formatPercent(data.overview.averagePercent)}
+              helperText="Across entered marks"
+              icon={<TrendingUp className="h-5 w-5" />}
+            />
+            <StatCard
+              label="Pass Rate"
+              value={formatPercent(data.overview.passRatePercent)}
+              helperText={`${data.overview.absentMarksCount} absent mark entries`}
+              icon={<ClipboardCheck className="h-5 w-5" />}
+            />
+            <StatCard
+              label="30-Day Attendance"
+              value={formatPercent(data.overview.attendancePercent)}
+              helperText="Present / Late average"
+              icon={<CalendarClock className="h-5 w-5" />}
+            />
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <h3 className="mb-1 text-sm font-semibold text-slate-900">
+                Subject Average Score (%)
+              </h3>
+              <p className="mb-4 text-xs text-slate-500">
+                Average percentage score per subject for {selectedClassName}
+              </p>
+              {data.subjectAverages.length === 0 ? (
+                <p className="py-12 text-center text-xs text-slate-500">
+                  No exam marks entered for this class yet.
+                </p>
+              ) : (
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={data.subjectAverages}
+                      margin={{ top: 8, right: 12, left: -12, bottom: 8 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="subjectName" tick={{ fontSize: 11 }} />
+                      <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
+                      <Tooltip formatter={(value) => [`${Number(value).toFixed(1)}%`, 'Average']} />
+                      <Bar dataKey="averagePercent" fill="#0a3b54" radius={[6, 6, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <h3 className="mb-1 text-sm font-semibold text-slate-900">Subject Breakdown</h3>
+              <p className="mb-4 text-xs text-slate-500">
+                Highest, lowest, pass rate, and absent counts by subject
+              </p>
+              {data.subjectAverages.length === 0 ? (
+                <p className="py-12 text-center text-xs text-slate-500">
+                  No subject mark entries yet.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2 pr-3 font-medium">Subject</th>
+                        <th className="px-2 py-2 text-right font-medium">Avg %</th>
+                        <th className="px-2 py-2 text-right font-medium">Pass %</th>
+                        <th className="px-2 py-2 text-right font-medium">High</th>
+                        <th className="px-2 py-2 text-right font-medium">Low</th>
+                        <th className="py-2 pl-2 text-right font-medium">AB</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {data.subjectAverages.map((sub) => (
+                        <tr key={sub.subjectId}>
+                          <td className="py-2 pr-3 font-medium text-slate-900">{sub.subjectName}</td>
+                          <td className="px-2 py-2 text-right tabular-nums">
+                            {sub.averagePercent.toFixed(1)}%
+                          </td>
+                          <td className="px-2 py-2 text-right tabular-nums">
+                            {sub.passRatePercent.toFixed(1)}%
+                          </td>
+                          <td className="px-2 py-2 text-right tabular-nums">
+                            {sub.highestScore ?? '—'}
+                          </td>
+                          <td className="px-2 py-2 text-right tabular-nums">
+                            {sub.lowestScore ?? '—'}
+                          </td>
+                          <td className="py-2 pl-2 text-right tabular-nums text-slate-500">
+                            {sub.absentCount}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <h3 className="mb-1 text-sm font-semibold text-slate-900">
+              Student Performance &amp; Attendance Correlation
+            </h3>
+            <p className="mb-4 text-xs text-slate-500">
+              Click any student to open their full profile, attendance, results, and leave history.
+            </p>
+            {data.studentRows.length === 0 ? (
+              <p className="py-8 text-center text-xs text-slate-500">
+                No active students enrolled in this class.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500">
+                      <th className="py-2.5 pr-3 font-medium">Student</th>
+                      <th className="px-2 py-2.5 font-medium">Sec / Roll</th>
+                      <th className="px-2 py-2.5 text-right font-medium">Total / Max</th>
+                      <th className="px-2 py-2.5 text-right font-medium">Average %</th>
+                      <th className="px-2 py-2.5 text-right font-medium">Pass Rate %</th>
+                      <th className="px-2 py-2.5 text-right font-medium">AB</th>
+                      <th className="py-2.5 pl-2 text-right font-medium">Attendance (30d)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {data.studentRows.map((row) => (
+                      <tr key={row.studentId} className="hover:bg-slate-50">
+                        <td className="py-2.5 pr-3">
+                          <button
+                            type="button"
+                            onClick={() => setProfileStudentId(row.studentId)}
+                            className="flex items-center gap-2.5 text-left hover:underline"
+                          >
+                            <Avatar src={row.photoUrl} name={row.studentName} size="sm" />
+                            <div>
+                              <div className="font-semibold text-[#0a3b54]">{row.studentName}</div>
+                              <div className="font-mono text-[10px] text-slate-400">
+                                {row.admissionNo}
+                              </div>
+                            </div>
+                          </button>
+                        </td>
+                        <td className="px-2 py-2.5 text-slate-600">
+                          {row.sectionName} · Roll {row.rollNo}
+                        </td>
+                        <td className="px-2 py-2.5 text-right font-mono tabular-nums">
+                          {row.entriesCount > 0 ? `${row.totalObtained} / ${row.totalMax}` : '—'}
+                        </td>
+                        <td className="px-2 py-2.5 text-right font-semibold tabular-nums">
+                          {row.entriesCount > 0 ? `${row.averagePercent.toFixed(1)}%` : '—'}
+                        </td>
+                        <td className="px-2 py-2.5 text-right tabular-nums">
+                          {row.entriesCount > 0 ? `${row.passRatePercent.toFixed(1)}%` : '—'}
+                        </td>
+                        <td className="px-2 py-2.5 text-right tabular-nums text-slate-500">
+                          {row.absentMarksCount}
+                        </td>
+                        <td className="py-2.5 pl-2 text-right font-semibold tabular-nums">
+                          {row.attendancePercent !== null ? (
+                            <span
+                              className={
+                                row.attendancePercent >= 75
+                                  ? 'text-emerald-700'
+                                  : 'text-rose-700'
+                              }
+                            >
+                              {row.attendancePercent.toFixed(1)}%
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <StudentProfileModal
+        studentId={profileStudentId}
+        open={Boolean(profileStudentId)}
+        onClose={() => setProfileStudentId(null)}
       />
     </DashboardLayout>
   );

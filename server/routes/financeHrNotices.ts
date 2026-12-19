@@ -17,6 +17,7 @@ import {
   sanitizeFileName,
   toRoleKey,
   validateImageDataUrl,
+  writeAuditLog,
 } from '../security.ts';
 
 function toDateStr(val: Date | string): string {
@@ -724,6 +725,150 @@ financeRouter.delete(
   }),
 );
 
+financeRouter.post(
+  '/invoices/bulk',
+  requireRoles('admin', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const body = req.body ?? {};
+    const title = String(body.title ?? '').trim().slice(0, 160);
+    const dueDate = String(body.dueDate ?? '').trim();
+    const classRoomId = body.classRoomId ? assertUuid(String(body.classRoomId), 'classRoomId') : null;
+    const skipDuplicates = body.skipDuplicates !== false;
+    const feeStructureIds: string[] = Array.isArray(body.feeStructureIds)
+      ? body.feeStructureIds.map((id: unknown) => assertUuid(String(id), 'feeStructureId'))
+      : [];
+
+    if (!title || !dueDate) {
+      throw new HttpError(400, 'Invoice title and due date are required.', 'VALIDATION_ERROR');
+    }
+
+    let grossAmount = 0;
+    if (feeStructureIds.length > 0) {
+      const structures = await query<{ Amount: string }>(
+        `SELECT "Amount"::text
+           FROM fee_structures
+          WHERE "SchoolId" = $1 AND "Id" = ANY($2::uuid[]) AND "IsActive" = true`,
+        [schoolId, feeStructureIds],
+      );
+      if (structures.length === 0) {
+        throw new HttpError(400, 'No valid active fee structures selected.', 'VALIDATION_ERROR');
+      }
+      grossAmount = structures.reduce((acc, s) => acc + Number(s.Amount), 0);
+      grossAmount = assertNonNegativeFiniteAmount(grossAmount, 'Gross amount', { allowZero: false });
+    } else {
+      grossAmount = assertNonNegativeFiniteAmount(body.grossAmount, 'Gross amount', { allowZero: false });
+    }
+
+    const discountAmount = assertNonNegativeFiniteAmount(body.discountAmount ?? 0, 'Discount amount', {
+      allowZero: true,
+    });
+    if (discountAmount > grossAmount) {
+      throw new HttpError(400, 'Discount amount cannot exceed gross amount.', 'INVALID_AMOUNT');
+    }
+
+    const netAmount = Math.max(0, grossAmount - discountAmount);
+    const status = netAmount === 0 ? 'Paid' : 'Unpaid';
+
+    const schoolMeta = await queryOne<{ BillPrefix: string | null }>(
+      'SELECT "BillPrefix" FROM school_tenants WHERE "Id" = $1',
+      [schoolId],
+    );
+    const rawPrefix = (schoolMeta?.BillPrefix || 'BILL')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]/g, '');
+    const prefix = rawPrefix || 'BILL';
+
+    const result = await withTransaction(async (client) => {
+      const students = classRoomId
+        ? await query<{ Id: string }>(
+            'SELECT "Id" FROM students WHERE "SchoolId" = $1 AND "ClassRoomId" = $2 AND "Status" = \'Active\'',
+            [schoolId, classRoomId],
+            client,
+          )
+        : await query<{ Id: string }>(
+            'SELECT "Id" FROM students WHERE "SchoolId" = $1 AND "Status" = \'Active\'',
+            [schoolId],
+            client,
+          );
+
+      if (students.length === 0) {
+        return { createdCount: 0, skippedCount: 0, totalNetAmount: 0 };
+      }
+
+      let existingSet = new Set<string>();
+      if (skipDuplicates) {
+        const dupRows = await query<{ StudentId: string }>(
+          `SELECT "StudentId"
+             FROM student_fee_invoices
+            WHERE "SchoolId" = $1 AND LOWER("Title") = LOWER($2) AND "Status" <> 'Void'`,
+          [schoolId, title],
+          client,
+        );
+        existingSet = new Set(dupRows.map((d) => d.StudentId));
+      }
+
+      const now = new Date();
+      let createdCount = 0;
+      let skippedCount = 0;
+      const dateTag = yyyymmdd();
+
+      for (const st of students) {
+        if (skipDuplicates && existingSet.has(st.Id)) {
+          skippedCount += 1;
+          continue;
+        }
+        const invoiceNo = `${prefix}-${dateTag}-${crypto.randomInt(10000, 99999)}`;
+        await query(
+          `INSERT INTO student_fee_invoices (
+            "Id", "SchoolId", "InvoiceNo", "StudentId", "Title", "DueDate",
+            "GrossAmount", "DiscountAmount", "NetAmount", "PaidAmount", "BalanceAmount",
+            "Status", "CreatedAtUtc"
+          ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,0,$9,$10,$11)`,
+          [
+            crypto.randomUUID(),
+            schoolId,
+            invoiceNo,
+            st.Id,
+            title,
+            dueDate,
+            grossAmount,
+            discountAmount,
+            netAmount,
+            status,
+            now,
+          ],
+          client,
+        );
+        createdCount += 1;
+      }
+
+      await writeAuditLog(
+        {
+          actorUserId: req.currentUser!.userId,
+          actorUsername: req.currentUser!.username,
+          actorRole: req.currentUser!.role,
+          action: 'BULK_GENERATE_INVOICES',
+          targetType: 'StudentFeeInvoice',
+          targetLabel: `${title} (${createdCount} created)`,
+          schoolId,
+          ipAddress: req.currentUser!.ipAddress,
+        },
+        client,
+      );
+
+      return {
+        createdCount,
+        skippedCount,
+        totalNetAmount: Math.round(createdCount * netAmount * 100) / 100,
+      };
+    });
+
+    res.status(201).json(result);
+  }),
+);
+
 // Payments
 financeRouter.get(
   '/payments',
@@ -780,10 +925,13 @@ financeRouter.get(
       PaidAtUtc: Date;
       CollectedByName: string;
       IsReversed: boolean;
+      ReversalReason: string | null;
+      ReversedAtUtc: Date | null;
     }>(
       `SELECT p."Id", p."ReceiptNo", i."InvoiceNo", i."Title" AS "InvoiceTitle",
               st."AdmissionNo", c."Name" AS "ClassName", st."FirstName", st."LastName",
-              p."Amount"::text, p."PaymentMethod", p."PaidAtUtc", p."CollectedByName", p."IsReversed"
+              p."Amount"::text, p."PaymentMethod", p."PaidAtUtc", p."CollectedByName",
+              p."IsReversed", p."ReversalReason", p."ReversedAtUtc"
          FROM payment_records p
          JOIN student_fee_invoices i ON i."Id" = p."InvoiceId"
          JOIN students st ON st."Id" = i."StudentId"
@@ -807,6 +955,8 @@ financeRouter.get(
         paidAt: new Date(p.PaidAtUtc).toISOString(),
         collectedByName: p.CollectedByName,
         isReversed: p.IsReversed,
+        reversalReason: p.ReversalReason ?? undefined,
+        reversedAt: p.ReversedAtUtc ? new Date(p.ReversedAtUtc).toISOString() : undefined,
       })),
     );
   }),
@@ -1038,6 +1188,335 @@ financeRouter.delete(
     );
     if (deleted.length === 0) {
       throw new HttpError(404, 'Expense record not found.', 'NOT_FOUND');
+    }
+    res.status(204).send();
+  }),
+);
+
+financeRouter.post(
+  '/payments/:paymentId/reverse',
+  requireRoles('admin', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const actor = req.currentUser!;
+    const paymentId = assertUuid(req.params.paymentId, 'paymentId');
+    const reason = String(req.body?.reason ?? '').trim().slice(0, 300);
+
+    if (reason.length < 3) {
+      throw new HttpError(
+        400,
+        'Please provide a clear reason (at least 3 characters) to reverse this payment.',
+        'VALIDATION_ERROR',
+      );
+    }
+
+    const now = new Date();
+    const reversed = await withTransaction(async (client) => {
+      const payment = await queryOne<{
+        Id: string;
+        ReceiptNo: string;
+        InvoiceId: string;
+        Amount: string;
+        IsReversed: boolean;
+      }>(
+        `SELECT "Id", "ReceiptNo", "InvoiceId", "Amount"::text, "IsReversed"
+           FROM payment_records
+          WHERE "Id" = $1 AND "SchoolId" = $2
+          FOR UPDATE`,
+        [paymentId, schoolId],
+        client,
+      );
+      if (!payment) {
+        throw new HttpError(404, 'Payment record not found.', 'NOT_FOUND');
+      }
+      if (payment.IsReversed) {
+        throw new HttpError(409, 'This payment has already been reversed.', 'ALREADY_REVERSED');
+      }
+
+      const invoice = await queryOne<{
+        Id: string;
+        NetAmount: string;
+        PaidAmount: string;
+        Status: string;
+      }>(
+        `SELECT "Id", "NetAmount"::text, "PaidAmount"::text, "Status"
+           FROM student_fee_invoices
+          WHERE "Id" = $1 AND "SchoolId" = $2
+          FOR UPDATE`,
+        [payment.InvoiceId, schoolId],
+        client,
+      );
+      if (!invoice) {
+        throw new HttpError(404, 'Linked invoice not found.', 'NOT_FOUND');
+      }
+
+      await query(
+        `UPDATE payment_records
+            SET "IsReversed" = true,
+                "ReversalReason" = $1,
+                "ReversedAtUtc" = $2,
+                "ReversedByUserId" = $3
+          WHERE "Id" = $4 AND "SchoolId" = $5`,
+        [reason, now, actor.userId, paymentId, schoolId],
+        client,
+      );
+
+      const sumRow = await queryOne<{ TotalPaid: string }>(
+        `SELECT COALESCE(SUM("Amount"), 0)::text AS "TotalPaid"
+           FROM payment_records
+          WHERE "InvoiceId" = $1 AND "SchoolId" = $2 AND "IsReversed" = false`,
+        [invoice.Id, schoolId],
+        client,
+      );
+      const nextPaid = Number(sumRow?.TotalPaid ?? 0);
+      const netAmount = Number(invoice.NetAmount);
+      const nextBalance = Math.max(0, Math.round((netAmount - nextPaid) * 100) / 100);
+      const nextStatus =
+        invoice.Status === 'Void'
+          ? 'Void'
+          : nextBalance <= 0
+            ? 'Paid'
+            : nextPaid > 0
+              ? 'Partial'
+              : 'Unpaid';
+
+      await query(
+        `UPDATE student_fee_invoices
+            SET "PaidAmount" = $1, "BalanceAmount" = $2, "Status" = $3, "UpdatedAtUtc" = $4
+          WHERE "Id" = $5 AND "SchoolId" = $6`,
+        [nextPaid, nextBalance, nextStatus, now, invoice.Id, schoolId],
+        client,
+      );
+
+      await writeAuditLog(
+        {
+          actorUserId: actor.userId,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: 'REVERSE_PAYMENT',
+          targetType: 'PaymentRecord',
+          targetLabel: `${payment.ReceiptNo} (${reason.slice(0, 60)})`,
+          schoolId,
+          ipAddress: actor.ipAddress,
+        },
+        client,
+      );
+
+      return {
+        id: payment.Id,
+        receiptNo: payment.ReceiptNo,
+        isReversed: true,
+        reversalReason: reason,
+        reversedAt: now.toISOString(),
+        invoicePaidAmount: nextPaid,
+        invoiceBalanceAmount: nextBalance,
+        invoiceStatus: nextStatus,
+      };
+    });
+
+    res.json(reversed);
+  }),
+);
+
+// Discount & Scholarship Rules
+const VALID_DISCOUNT_CATEGORIES = new Set([
+  'Scholarship',
+  'Sibling',
+  'Merit',
+  'Staff Ward',
+  'Financial Aid',
+  'Early Bird',
+  'Other',
+]);
+
+financeRouter.get(
+  '/discounts',
+  requireRoles('admin', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const rows = await query<{
+      Id: string;
+      Name: string;
+      Category: string;
+      DiscountType: string;
+      Value: string;
+      Description: string | null;
+      IsActive: boolean;
+      CreatedAtUtc: Date;
+    }>(
+      `SELECT "Id", "Name", "Category", "DiscountType", "Value"::text,
+              "Description", "IsActive", "CreatedAtUtc"
+         FROM discount_rules
+        WHERE "SchoolId" = $1
+        ORDER BY "CreatedAtUtc" DESC`,
+      [schoolId],
+    );
+
+    res.json(
+      rows.map((d) => ({
+        id: d.Id,
+        name: d.Name,
+        category: d.Category,
+        discountType: d.DiscountType as 'Percentage' | 'Fixed',
+        value: Number(d.Value),
+        description: d.Description ?? '',
+        isActive: d.IsActive,
+        createdAt: new Date(d.CreatedAtUtc).toISOString(),
+      })),
+    );
+  }),
+);
+
+financeRouter.get(
+  '/discounts/applied',
+  requireRoles('admin', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const rows = await query<{
+      Id: string;
+      InvoiceNo: string;
+      StudentName: string;
+      AdmissionNo: string;
+      ClassName: string;
+      Title: string;
+      GrossAmount: string;
+      DiscountAmount: string;
+      NetAmount: string;
+      Status: string;
+      DueDate: Date | string;
+    }>(
+      `SELECT i."Id", i."InvoiceNo",
+              (st."FirstName" || ' ' || st."LastName") AS "StudentName",
+              st."AdmissionNo", c."Name" AS "ClassName",
+              i."Title", i."GrossAmount"::text, i."DiscountAmount"::text,
+              i."NetAmount"::text, i."Status", i."DueDate"
+         FROM student_fee_invoices i
+         JOIN students st ON st."Id" = i."StudentId"
+         JOIN class_rooms c ON c."Id" = st."ClassRoomId"
+        WHERE i."SchoolId" = $1 AND i."DiscountAmount" > 0 AND i."Status" <> 'Void'
+        ORDER BY i."CreatedAtUtc" DESC`,
+      [schoolId],
+    );
+
+    res.json(
+      rows.map((r) => ({
+        id: r.Id,
+        invoiceNo: r.InvoiceNo,
+        studentName: r.StudentName,
+        admissionNo: r.AdmissionNo,
+        className: r.ClassName,
+        title: r.Title,
+        grossAmount: Number(r.GrossAmount),
+        discountAmount: Number(r.DiscountAmount),
+        netAmount: Number(r.NetAmount),
+        status: r.Status,
+        dueDate: toDateStr(r.DueDate),
+      })),
+    );
+  }),
+);
+
+financeRouter.post(
+  '/discounts',
+  requireRoles('admin', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const body = req.body ?? {};
+    const name = String(body.name ?? '').trim().slice(0, 120);
+    const rawCat = String(body.category ?? 'Scholarship').trim();
+    const category = VALID_DISCOUNT_CATEGORIES.has(rawCat) ? rawCat : 'Other';
+    const discountType = body.discountType === 'Fixed' ? 'Fixed' : 'Percentage';
+    const value = assertNonNegativeFiniteAmount(body.value, 'Discount value', { allowZero: false });
+    const description = String(body.description ?? '').trim().slice(0, 300) || null;
+    if (!name) {
+      throw new HttpError(400, 'Discount rule name is required.', 'VALIDATION_ERROR');
+    }
+    if (discountType === 'Percentage' && value > 100) {
+      throw new HttpError(400, 'Percentage discount cannot exceed 100%.', 'INVALID_AMOUNT');
+    }
+
+    const id = crypto.randomUUID();
+    const now = new Date();
+    await query(
+      `INSERT INTO discount_rules (
+        "Id", "SchoolId", "Name", "Category", "DiscountType", "Value",
+        "Description", "IsActive", "CreatedAtUtc"
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8)`,
+      [id, schoolId, name, category, discountType, value, description, now],
+    );
+
+    res.status(201).json({
+      id,
+      name,
+      category,
+      discountType,
+      value,
+      description: description ?? '',
+      isActive: true,
+      createdAt: now.toISOString(),
+    });
+  }),
+);
+
+financeRouter.put(
+  '/discounts/:ruleId',
+  requireRoles('admin', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const ruleId = assertUuid(req.params.ruleId, 'ruleId');
+    const body = req.body ?? {};
+    const name = String(body.name ?? '').trim().slice(0, 120);
+    const rawCat = String(body.category ?? 'Scholarship').trim();
+    const category = VALID_DISCOUNT_CATEGORIES.has(rawCat) ? rawCat : 'Other';
+    const discountType = body.discountType === 'Fixed' ? 'Fixed' : 'Percentage';
+    const value = assertNonNegativeFiniteAmount(body.value, 'Discount value', { allowZero: false });
+    const description = String(body.description ?? '').trim().slice(0, 300) || null;
+    const isActive = body.isActive !== undefined ? Boolean(body.isActive) : true;
+
+    if (!name) {
+      throw new HttpError(400, 'Discount rule name is required.', 'VALIDATION_ERROR');
+    }
+    if (discountType === 'Percentage' && value > 100) {
+      throw new HttpError(400, 'Percentage discount cannot exceed 100%.', 'INVALID_AMOUNT');
+    }
+
+    const updated = await queryOne<{ CreatedAtUtc: Date }>(
+      `UPDATE discount_rules
+          SET "Name" = $1, "Category" = $2, "DiscountType" = $3, "Value" = $4,
+              "Description" = $5, "IsActive" = $6, "UpdatedAtUtc" = $7
+        WHERE "Id" = $8 AND "SchoolId" = $9
+        RETURNING "CreatedAtUtc"`,
+      [name, category, discountType, value, description, isActive, new Date(), ruleId, schoolId],
+    );
+    if (!updated) {
+      throw new HttpError(404, 'Discount rule not found.', 'NOT_FOUND');
+    }
+
+    res.json({
+      id: ruleId,
+      name,
+      category,
+      discountType,
+      value,
+      description: description ?? '',
+      isActive,
+      createdAt: new Date(updated.CreatedAtUtc).toISOString(),
+    });
+  }),
+);
+
+financeRouter.delete(
+  '/discounts/:ruleId',
+  requireRoles('admin', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const ruleId = assertUuid(req.params.ruleId, 'ruleId');
+    const deleted = await query<{ Id: string }>(
+      'DELETE FROM discount_rules WHERE "Id" = $1 AND "SchoolId" = $2 RETURNING "Id"',
+      [ruleId, schoolId],
+    );
+    if (deleted.length === 0) {
+      throw new HttpError(404, 'Discount rule not found.', 'NOT_FOUND');
     }
     res.status(204).send();
   }),
@@ -2358,7 +2837,7 @@ const PAYROLL_JOINED_SELECT = `
          pr."PayrollMonth", pr."WorkingDays", pr."PresentDays",
          pr."AbsentDays", pr."LeaveDays",
          pr."BaseSalary", pr."AllowanceAmount", pr."DeductionAmount", pr."NetSalary",
-         pr."Status", pr."Remarks", pr."PaidAtUtc"
+         pr."Status", pr."Remarks", pr."PaidAtUtc", pr."ExpenseRecordId"
     FROM payroll_records pr
     JOIN employees e ON e."Id" = pr."EmployeeId"
     JOIN departments d ON d."Id" = e."DepartmentId"
@@ -2385,6 +2864,7 @@ interface PayrollJoinedRow {
   Status: string;
   Remarks: string;
   PaidAtUtc: Date | string | null;
+  ExpenseRecordId: string | null;
 }
 
 function mapPayrollRow(r: PayrollJoinedRow) {
@@ -2407,6 +2887,7 @@ function mapPayrollRow(r: PayrollJoinedRow) {
     netSalary: Number(r.NetSalary),
     status: r.Status,
     remarks: r.Remarks ?? '',
+    expenseRecordId: r.ExpenseRecordId ?? null,
     paidAt: r.PaidAtUtc
       ? r.PaidAtUtc instanceof Date
         ? r.PaidAtUtc.toISOString()
@@ -2639,8 +3120,19 @@ hrRouter.patch(
       throw new HttpError(400, 'Invalid payroll status.', 'INVALID_STATUS');
     }
 
-    const existing = await queryOne<{ Id: string }>(
-      'SELECT "Id" FROM payroll_records WHERE "Id" = $1 AND "SchoolId" = $2 LIMIT 1',
+    const paymentMethod = String(req.body?.paymentMethod ?? 'Bank Transfer').trim() || 'Bank Transfer';
+    const existing = await queryOne<{
+      Id: string;
+      FullName: string;
+      PayrollMonth: string;
+      NetSalary: string;
+      ExpenseRecordId: string | null;
+    }>(
+      `SELECT pr."Id", e."FullName", pr."PayrollMonth", pr."NetSalary"::text, pr."ExpenseRecordId"
+         FROM payroll_records pr
+         JOIN employees e ON e."Id" = pr."EmployeeId"
+        WHERE pr."Id" = $1 AND pr."SchoolId" = $2
+        LIMIT 1`,
       [payrollId, schoolId],
     );
     if (!existing) {
@@ -2648,14 +3140,45 @@ hrRouter.patch(
     }
 
     const now = new Date();
-    await query(
-      `UPDATE payroll_records
-          SET "Status" = $1,
-              "PaidAtUtc" = CASE WHEN $1 = 'Paid' THEN COALESCE("PaidAtUtc", $2) ELSE NULL END,
-              "UpdatedAtUtc" = $2
-        WHERE "Id" = $3 AND "SchoolId" = $4`,
-      [status, now, payrollId, schoolId],
-    );
+    const actor = req.currentUser!;
+    await withTransaction(async (client) => {
+      let expenseRecordId = existing.ExpenseRecordId;
+      const netSalary = Number(existing.NetSalary);
+      if (status === 'Paid' && !expenseRecordId && netSalary > 0) {
+        expenseRecordId = crypto.randomUUID();
+        const expenseNo = `EXP-${yyyymmdd()}-${randomDigits()}`;
+        await query(
+          `INSERT INTO expense_records (
+            "Id", "SchoolId", "ExpenseNo", "Category", "Title", "Amount",
+            "ExpenseDate", "VendorName", "PaymentMethod", "RecordedByUserId", "CreatedAtUtc"
+          ) VALUES ($1,$2,$3,'Salary',$4,$5,$6::date,$7,$8,$9,$10)`,
+          [
+            expenseRecordId,
+            schoolId,
+            expenseNo,
+            `Staff Salary - ${existing.FullName} (${existing.PayrollMonth})`,
+            netSalary,
+            now.toISOString().slice(0, 10),
+            existing.FullName,
+            paymentMethod,
+            actor.userId,
+            now,
+          ],
+          client,
+        );
+      }
+
+      await query(
+        `UPDATE payroll_records
+            SET "Status" = $1,
+                "PaidAtUtc" = CASE WHEN $1 = 'Paid' THEN COALESCE("PaidAtUtc", $2) ELSE NULL END,
+                "ExpenseRecordId" = $3,
+                "UpdatedAtUtc" = $2
+          WHERE "Id" = $4 AND "SchoolId" = $5`,
+        [status, now, expenseRecordId, payrollId, schoolId],
+        client,
+      );
+    });
 
     const updated = await queryOne<PayrollJoinedRow>(
       `${PAYROLL_JOINED_SELECT} WHERE pr."Id" = $1 LIMIT 1`,
@@ -2867,13 +3390,17 @@ noticesRouter.get(
       AudienceRole: string;
       PublishedAtUtc: Date;
       PublishedByName: string;
+      IsRead: boolean;
     }>(
-      `SELECT "Id", "Title", "Body", "AudienceRole", "PublishedAtUtc", "PublishedByName"
-         FROM notices
-        WHERE ("SchoolId" IS NULL OR "SchoolId" = $1)
-          AND ("AudienceRole" = 'all' OR "AudienceRole" = $2 OR $2 = 'admin' OR $2 = 'superadmin' OR $2 = 'exam_section')
-        ORDER BY "PublishedAtUtc" DESC`,
-      [actor.schoolId, actor.role],
+      `SELECT n."Id", n."Title", n."Body", n."AudienceRole", n."PublishedAtUtc",
+              n."PublishedByName", (nr."Id" IS NOT NULL) AS "IsRead"
+         FROM notices n
+         LEFT JOIN notice_reads nr
+           ON nr."NoticeId" = n."Id" AND nr."UserId" = $3
+        WHERE (n."SchoolId" IS NULL OR n."SchoolId" = $1)
+          AND (n."AudienceRole" = 'all' OR n."AudienceRole" = $2 OR $2 = 'admin' OR $2 = 'superadmin' OR $2 = 'exam_section')
+        ORDER BY n."PublishedAtUtc" DESC`,
+      [actor.schoolId, actor.role, actor.userId],
     );
 
     res.json(
@@ -2884,9 +3411,60 @@ noticesRouter.get(
         audienceRole: n.AudienceRole,
         publishedAt: new Date(n.PublishedAtUtc).toISOString(),
         publishedByName: n.PublishedByName,
-        isRead: false,
+        isRead: Boolean(n.IsRead),
       })),
     );
+  }),
+);
+
+noticesRouter.post(
+  '/read-all',
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const actor = req.currentUser!;
+    const now = new Date();
+    const visible = await query<{ Id: string; SchoolId: string | null }>(
+      `SELECT "Id", "SchoolId"
+         FROM notices
+        WHERE ("SchoolId" IS NULL OR "SchoolId" = $1)
+          AND ("AudienceRole" = 'all' OR "AudienceRole" = $2 OR $2 = 'admin' OR $2 = 'superadmin' OR $2 = 'exam_section')`,
+      [actor.schoolId, actor.role],
+    );
+
+    for (const n of visible) {
+      await query(
+        `INSERT INTO notice_reads ("Id", "SchoolId", "NoticeId", "UserId", "ReadAtUtc")
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT ("NoticeId", "UserId") DO NOTHING`,
+        [crypto.randomUUID(), n.SchoolId, n.Id, actor.userId, now],
+      );
+    }
+    res.json({ markedCount: visible.length });
+  }),
+);
+
+noticesRouter.post(
+  '/:noticeId/read',
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const actor = req.currentUser!;
+    const noticeId = assertUuid(req.params.noticeId, 'noticeId');
+    const notice = await queryOne<{ Id: string; SchoolId: string | null }>(
+      `SELECT "Id", "SchoolId"
+         FROM notices
+        WHERE "Id" = $1 AND ("SchoolId" IS NULL OR "SchoolId" = $2)
+        LIMIT 1`,
+      [noticeId, actor.schoolId],
+    );
+    if (!notice) {
+      throw new HttpError(404, 'Notice not found.', 'NOT_FOUND');
+    }
+
+    await query(
+      `INSERT INTO notice_reads ("Id", "SchoolId", "NoticeId", "UserId", "ReadAtUtc")
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT ("NoticeId", "UserId") DO NOTHING`,
+      [crypto.randomUUID(), notice.SchoolId, notice.Id, actor.userId, new Date()],
+    );
+    res.json({ id: noticeId, isRead: true });
   }),
 );
 

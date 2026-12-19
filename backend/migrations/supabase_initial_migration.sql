@@ -507,3 +507,34 @@ CREATE INDEX IF NOT EXISTS "IX_payroll_records_SchoolId_Month" ON payroll_record
 
 
 CREATE INDEX IF NOT EXISTS "IX_notices_SchoolId_PublishedAtUtc" ON notices("SchoolId", "PublishedAtUtc");
+
+-- Feature batch migrations: notice read tracking, discount rules, payment reversal trail, payroll->expense sync
+ALTER TABLE payment_records ADD COLUMN IF NOT EXISTS "ReversalReason" text NULL;
+ALTER TABLE payment_records ADD COLUMN IF NOT EXISTS "ReversedAtUtc" timestamptz NULL;
+ALTER TABLE payment_records ADD COLUMN IF NOT EXISTS "ReversedByUserId" uuid NULL;
+ALTER TABLE payroll_records ADD COLUMN IF NOT EXISTS "ExpenseRecordId" uuid NULL;
+
+CREATE TABLE IF NOT EXISTS notice_reads (
+    "Id" uuid PRIMARY KEY,
+    "SchoolId" uuid NULL,
+    "NoticeId" uuid NOT NULL REFERENCES notices("Id") ON DELETE CASCADE,
+    "UserId" uuid NOT NULL REFERENCES app_users("Id") ON DELETE CASCADE,
+    "ReadAtUtc" timestamptz NOT NULL DEFAULT now(),
+    UNIQUE("NoticeId", "UserId")
+);
+
+CREATE TABLE IF NOT EXISTS discount_rules (
+    "Id" uuid PRIMARY KEY,
+    "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
+    "Name" text NOT NULL,
+    "Category" varchar(48) NOT NULL DEFAULT 'Scholarship',
+    "DiscountType" varchar(16) NOT NULL DEFAULT 'Percentage',
+    "Value" numeric(12,2) NOT NULL DEFAULT 0,
+    "Description" text NULL,
+    "IsActive" boolean NOT NULL DEFAULT true,
+    "CreatedAtUtc" timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAtUtc" timestamptz NULL
+);
+
+CREATE INDEX IF NOT EXISTS "IX_notice_reads_UserId_NoticeId" ON notice_reads("UserId", "NoticeId");
+CREATE INDEX IF NOT EXISTS "IX_discount_rules_SchoolId" ON discount_rules("SchoolId");
