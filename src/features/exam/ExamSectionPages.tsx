@@ -31,6 +31,11 @@ import { EmptyState } from '../../components/common/StateViews';
 import { StudentProfileModal } from '../../components/common/StudentProfileModal';
 import { PrintableResultModal } from '../../components/print/PrintableResultModal';
 import {
+  PrintableAdmitCardModal,
+  type AdmitCardStudentInfo,
+} from '../../components/print/PrintableAdmitCardModal';
+import { PrintableBulkResultsModal } from '../../components/print/PrintableBulkResultsModal';
+import {
   DatePickerField,
   FormField,
   SelectField,
@@ -728,6 +733,7 @@ export function ExamExaminationsPage() {
 }
 
 export function ExamRoutinePage() {
+  const { schoolSettings } = useAuth();
   const { toasts, pushToast, dismissToast } = useToastState();
   const [exams, setExams] = useState<ExaminationDto[]>([]);
   const [classes, setClasses] = useState<ClassRoomDto[]>([]);
@@ -741,6 +747,14 @@ export function ExamRoutinePage() {
   const [editTarget, setEditTarget] = useState<ExamRoutineDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ExamRoutineDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [admitPickerOpen, setAdmitPickerOpen] = useState(false);
+  const [admitExamId, setAdmitExamId] = useState('');
+  const [admitClassId, setAdmitClassId] = useState('');
+  const [admitLoading, setAdmitLoading] = useState(false);
+  const [admitPrintOpen, setAdmitPrintOpen] = useState(false);
+  const [admitStudents, setAdmitStudents] = useState<AdmitCardStudentInfo[]>([]);
+  const [admitRoutines, setAdmitRoutines] = useState<ExamRoutineDto[]>([]);
+  const [admitExamName, setAdmitExamName] = useState('');
 
   const form = useForm<z.infer<typeof routineSchema>>({
     resolver: zodResolver(routineSchema),
@@ -909,7 +923,19 @@ export function ExamRoutinePage() {
       title="Exam Routine / Timetable"
       subtitle="Publish date-wise and subject-wise exam timetables with rooms and marks criteria"
       actions={
-        <div className="flex items-center gap-2 print:hidden">
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          <button
+            type="button"
+            onClick={() => {
+              setAdmitExamId(examFilter || exams[0]?.id || '');
+              setAdmitClassId(classFilter || classes[0]?.id || '');
+              setAdmitPickerOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Print Admit Cards
+          </button>
           <button
             type="button"
             onClick={() => window.print()}
@@ -1041,6 +1067,121 @@ export function ExamRoutinePage() {
         </form>
       </FormModal>
 
+      <FormModal
+        isOpen={admitPickerOpen}
+        onClose={() => setAdmitPickerOpen(false)}
+        title="Print Class Admit Cards (Pravesh Patra)"
+      >
+        <div className="space-y-4">
+          <label className="block text-xs font-medium text-slate-700">
+            Select Examination
+            <select
+              value={admitExamId}
+              onChange={(e) => setAdmitExamId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+            >
+              <option value="">Select exam...</option>
+              {exams.map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {ex.name} ({ex.examType})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-slate-700">
+            Select Class
+            <select
+              value={admitClassId}
+              onChange={(e) => setAdmitClassId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+            >
+              <option value="">Select class...</option>
+              {classes.map((cls) => (
+                <option key={cls.id} value={cls.id}>
+                  {cls.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setAdmitPickerOpen(false)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={admitLoading || !admitExamId || !admitClassId}
+              onClick={async () => {
+                const examObj = exams.find((x) => x.id === admitExamId);
+                const clsObj = classes.find((x) => x.id === admitClassId);
+                if (!examObj || !clsObj) return;
+                setAdmitLoading(true);
+                try {
+                  const [stuRes, rtList] = await Promise.all([
+                    studentsService.listStudents({
+                      className: clsObj.name,
+                      page: 1,
+                      pageSize: 200,
+                    }),
+                    examsService.listRoutines({
+                      examinationId: examObj.id,
+                      classId: clsObj.id,
+                    }),
+                  ]);
+                  if (stuRes.items.length === 0) {
+                    pushToast({
+                      variant: 'warning',
+                      title: 'No Students Found',
+                      description: `No students are enrolled in ${clsObj.name}.`,
+                    });
+                    return;
+                  }
+                  setAdmitExamName(examObj.name);
+                  setAdmitRoutines(rtList);
+                  setAdmitStudents(
+                    stuRes.items.map((s) => ({
+                      id: s.id,
+                      fullName: `${s.firstName} ${s.lastName}`.trim(),
+                      admissionNo: s.admissionNo,
+                      rollNo: s.rollNo,
+                      className: s.className,
+                      sectionName: s.sectionName,
+                      photoUrl: s.photoUrl,
+                      guardianName: s.guardianName,
+                    })),
+                  );
+                  setAdmitPickerOpen(false);
+                  setAdmitPrintOpen(true);
+                } catch (err) {
+                  pushToast({
+                    variant: 'error',
+                    title: 'Failed to Load Admit Cards',
+                    description: (err as { message?: string })?.message,
+                  });
+                } finally {
+                  setAdmitLoading(false);
+                }
+              }}
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {admitLoading ? 'Loading...' : 'Generate Admit Cards'}
+            </button>
+          </div>
+        </div>
+      </FormModal>
+
+      <PrintableAdmitCardModal
+        open={admitPrintOpen}
+        onClose={() => setAdmitPrintOpen(false)}
+        school={schoolSettings}
+        examinationName={admitExamName}
+        students={admitStudents}
+        routines={admitRoutines}
+      />
+
       <ConfirmationDialog
         isOpen={Boolean(deleteTarget)}
         title="Delete Routine Entry"
@@ -1057,19 +1198,39 @@ export function ExamRoutinePage() {
 }
 
 export function ExamStudentsPage() {
+  const { schoolSettings } = useAuth();
+  const { toasts, pushToast, dismissToast } = useToastState();
   const { page, pageSize, setPage, setPageSize, resetPage } = usePagination(12);
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
   const [className, setClassName] = useState('');
   const [classes, setClasses] = useState<ClassRoomDto[]>([]);
+  const [exams, setExams] = useState<ExaminationDto[]>([]);
   const [rows, setRows] = useState<StudentDto[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
+  const [admitTarget, setAdmitTarget] = useState<StudentDto | null>(null);
+  const [selectedExamId, setSelectedExamId] = useState('');
+  const [admitLoading, setAdmitLoading] = useState(false);
+  const [admitPrintData, setAdmitPrintData] = useState<{
+    examinationName: string;
+    student: AdmitCardStudentInfo;
+    routines: ExamRoutineDto[];
+  } | null>(null);
 
   useEffect(() => {
-    void academicsService.listClasses().then(setClasses).catch(() => {});
+    void Promise.all([
+      academicsService.listClasses(),
+      examsService.listExaminations(),
+    ])
+      .then(([clsList, exList]) => {
+        setClasses(clsList);
+        setExams(exList);
+        if (exList[0]) setSelectedExamId(exList[0].id);
+      })
+      .catch(() => {});
   }, []);
 
   const loadStudents = useCallback(async () => {
@@ -1127,16 +1288,29 @@ export function ExamStudentsPage() {
     },
     {
       key: 'action',
-      header: 'Profile',
+      header: 'Actions',
       render: (s) => (
-        <button
-          type="button"
-          onClick={() => setProfileStudentId(s.id)}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-        >
-          <Eye className="h-3 w-3" />
-          Full Details
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setProfileStudentId(s.id)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Eye className="h-3 w-3" />
+            Details
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAdmitTarget(s);
+              if (!selectedExamId && exams[0]) setSelectedExamId(exams[0].id);
+            }}
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+          >
+            <Printer className="h-3 w-3" />
+            Admit Card
+          </button>
+        </div>
       ),
     },
   ];
@@ -1195,6 +1369,94 @@ export function ExamStudentsPage() {
         open={Boolean(profileStudentId)}
         onClose={() => setProfileStudentId(null)}
       />
+
+      <FormModal
+        isOpen={Boolean(admitTarget)}
+        onClose={() => setAdmitTarget(null)}
+        title={`Generate Admit Card — ${admitTarget ? `${admitTarget.firstName} ${admitTarget.lastName}` : ''}`}
+      >
+        <div className="space-y-4">
+          <label className="block text-xs font-medium text-slate-700">
+            Select Examination
+            <select
+              value={selectedExamId}
+              onChange={(e) => setSelectedExamId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+            >
+              <option value="">Select exam...</option>
+              {exams.map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {ex.name} ({ex.examType})
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setAdmitTarget(null)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={admitLoading || !selectedExamId || !admitTarget}
+              onClick={async () => {
+                if (!admitTarget) return;
+                const examObj = exams.find((x) => x.id === selectedExamId);
+                if (!examObj) return;
+                const clsObj = classes.find(
+                  (c) => c.name.toLowerCase() === admitTarget.className.toLowerCase(),
+                );
+                setAdmitLoading(true);
+                try {
+                  const rtList = await examsService.listRoutines({
+                    examinationId: examObj.id,
+                    classId: clsObj?.id,
+                  });
+                  setAdmitPrintData({
+                    examinationName: examObj.name,
+                    student: {
+                      id: admitTarget.id,
+                      fullName: `${admitTarget.firstName} ${admitTarget.lastName}`.trim(),
+                      admissionNo: admitTarget.admissionNo,
+                      rollNo: admitTarget.rollNo,
+                      className: admitTarget.className,
+                      sectionName: admitTarget.sectionName,
+                      photoUrl: admitTarget.photoUrl,
+                      guardianName: admitTarget.guardianName,
+                    },
+                    routines: rtList,
+                  });
+                  setAdmitTarget(null);
+                } catch (err) {
+                  pushToast({
+                    variant: 'error',
+                    title: 'Failed to Load Routine',
+                    description: (err as { message?: string })?.message,
+                  });
+                } finally {
+                  setAdmitLoading(false);
+                }
+              }}
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {admitLoading ? 'Loading...' : 'Open Admit Card'}
+            </button>
+          </div>
+        </div>
+      </FormModal>
+
+      <PrintableAdmitCardModal
+        open={Boolean(admitPrintData)}
+        onClose={() => setAdmitPrintData(null)}
+        school={schoolSettings}
+        examinationName={admitPrintData?.examinationName ?? ''}
+        students={admitPrintData ? [admitPrintData.student] : []}
+        routines={admitPrintData?.routines ?? []}
+      />
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
 }
@@ -1511,6 +1773,7 @@ export function ExamResultsPage() {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [previewResult, setPreviewResult] = useState<ExamResultDto | null>(null);
+  const [bulkPrintOpen, setBulkPrintOpen] = useState(false);
 
   useEffect(() => {
     void Promise.all([examsService.listExaminations(), academicsService.listClasses()]).then(
@@ -1622,6 +1885,17 @@ export function ExamResultsPage() {
       expectedRole="exam_section"
       title="Results & Official Certificates"
       subtitle="Preview and print student grade sheets/transcripts in your school's configured certificate format"
+      actions={
+        <button
+          type="button"
+          disabled={filtered.length === 0}
+          onClick={() => setBulkPrintOpen(true)}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+        >
+          <Printer className="h-3.5 w-3.5" />
+          Print All (Bulk: {filtered.length})
+        </button>
+      }
     >
       <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-4">
         <SearchBar value={search} onChange={setSearch} placeholder="Search student, roll, or admission no..." />
@@ -1676,6 +1950,13 @@ export function ExamResultsPage() {
         open={Boolean(previewResult)}
         onClose={() => setPreviewResult(null)}
         result={previewResult}
+        school={schoolSettings}
+      />
+
+      <PrintableBulkResultsModal
+        open={bulkPrintOpen}
+        onClose={() => setBulkPrintOpen(false)}
+        results={filtered}
         school={schoolSettings}
       />
 

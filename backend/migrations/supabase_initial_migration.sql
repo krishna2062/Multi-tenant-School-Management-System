@@ -448,4 +448,62 @@ CREATE TABLE IF NOT EXISTS exam_routines (
 );
 CREATE INDEX IF NOT EXISTS "IX_exam_routines_SchoolId_Exam_Class" ON exam_routines("SchoolId", "ExaminationId", "ClassRoomId");
 
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS "BaseSalary" numeric(12,2) NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS employee_attendance (
+    "Id" uuid PRIMARY KEY,
+    "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
+    "EmployeeId" uuid NOT NULL REFERENCES employees("Id") ON DELETE CASCADE,
+    "AttendanceDate" date NOT NULL,
+    "Status" varchar(24) NOT NULL,
+    "CheckInTime" text NULL,
+    "CheckOutTime" text NULL,
+    "Remarks" text NULL,
+    "MarkedByUserId" uuid NULL,
+    "CreatedAtUtc" timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAtUtc" timestamptz NULL,
+    UNIQUE("EmployeeId", "AttendanceDate")
+);
+
+CREATE TABLE IF NOT EXISTS employee_documents (
+    "Id" uuid PRIMARY KEY,
+    "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
+    "EmployeeId" uuid NOT NULL REFERENCES employees("Id") ON DELETE CASCADE,
+    "Title" text NOT NULL,
+    "DocumentType" varchar(48) NOT NULL,
+    "FileName" text NOT NULL,
+    "MimeType" text NOT NULL,
+    "FileSizeBytes" integer NOT NULL DEFAULT 0,
+    "FileDataUrl" text NOT NULL,
+    "UploadedByUserId" uuid NULL,
+    "UploadedAtUtc" timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS payroll_records (
+    "Id" uuid PRIMARY KEY,
+    "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
+    "EmployeeId" uuid NOT NULL REFERENCES employees("Id") ON DELETE CASCADE,
+    "PayrollMonth" varchar(7) NOT NULL,
+    "WorkingDays" integer NOT NULL DEFAULT 26,
+    "PresentDays" integer NOT NULL DEFAULT 0,
+    "AbsentDays" integer NOT NULL DEFAULT 0,
+    "LeaveDays" integer NOT NULL DEFAULT 0,
+    "BaseSalary" numeric(12,2) NOT NULL DEFAULT 0,
+    "AllowanceAmount" numeric(12,2) NOT NULL DEFAULT 0,
+    "DeductionAmount" numeric(12,2) NOT NULL DEFAULT 0,
+    "NetSalary" numeric(12,2) NOT NULL DEFAULT 0,
+    "Status" varchar(24) NOT NULL DEFAULT 'Draft',
+    "Remarks" text NULL,
+    "PreparedByUserId" uuid NULL,
+    "PaidAtUtc" timestamptz NULL,
+    "CreatedAtUtc" timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAtUtc" timestamptz NULL,
+    UNIQUE("EmployeeId", "PayrollMonth")
+);
+
+CREATE INDEX IF NOT EXISTS "IX_employee_attendance_SchoolId_Date" ON employee_attendance("SchoolId", "AttendanceDate");
+CREATE INDEX IF NOT EXISTS "IX_employee_documents_SchoolId_EmployeeId" ON employee_documents("SchoolId", "EmployeeId");
+CREATE INDEX IF NOT EXISTS "IX_payroll_records_SchoolId_Month" ON payroll_records("SchoolId", "PayrollMonth");
+
+
 CREATE INDEX IF NOT EXISTS "IX_notices_SchoolId_PublishedAtUtc" ON notices("SchoolId", "PublishedAtUtc");

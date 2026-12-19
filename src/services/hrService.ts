@@ -1,6 +1,16 @@
 import { axiosClient } from '../lib/axiosClient';
 import type { PaginatedResponse } from '../types/common';
-import type { DepartmentDto, EmployeeDto, LeaveRequestDto } from '../types/domain';
+import type {
+  DepartmentDto,
+  EmployeeAttendanceEntryDto,
+  EmployeeAttendanceStatus,
+  EmployeeDocumentDto,
+  EmployeeDto,
+  HrReportSummaryDto,
+  LeaveRequestDto,
+  PayrollRecordDto,
+  PayrollStatus,
+} from '../types/domain';
 
 export const hrService = {
   async listEmployees(params: {
@@ -25,6 +35,7 @@ export const hrService = {
     photoUrl?: string | null;
     joiningDate: string;
     employmentType: 'Full-Time' | 'Part-Time' | 'Contract';
+    baseSalary?: number;
     portalLogin?: {
       username: string;
       password: string;
@@ -49,6 +60,7 @@ export const hrService = {
       joiningDate: string;
       employmentType: 'Full-Time' | 'Part-Time' | 'Contract';
       status: 'Active' | 'OnLeave' | 'Resigned' | 'Terminated';
+      baseSalary?: number;
       portalRole?: 'teacher' | 'hr' | 'accountant' | 'exam_section';
     },
   ): Promise<EmployeeDto> {
@@ -118,6 +130,107 @@ export const hrService = {
     const res = await axiosClient.patch<LeaveRequestDto>(`/hr/leaves/${leaveId}/review`, {
       decision,
       remarks,
+    });
+    return res.data;
+  },
+
+  async listEmployeeAttendance(date: string): Promise<EmployeeAttendanceEntryDto[]> {
+    const res = await axiosClient.get<EmployeeAttendanceEntryDto[]>('/hr/attendance', {
+      params: { date },
+    });
+    return res.data;
+  },
+
+  async saveEmployeeAttendanceBatch(payload: {
+    attendanceDate: string;
+    entries: Array<{
+      employeeId: string;
+      status: EmployeeAttendanceStatus;
+      checkInTime?: string;
+      checkOutTime?: string;
+      remarks?: string;
+    }>;
+  }): Promise<{ savedCount: number }> {
+    const res = await axiosClient.post<{ savedCount: number }>('/hr/attendance/batch', payload);
+    return res.data;
+  },
+
+  async listDocuments(params?: { employeeId?: string }): Promise<EmployeeDocumentDto[]> {
+    const res = await axiosClient.get<EmployeeDocumentDto[]>('/hr/documents', { params });
+    return res.data;
+  },
+
+  async uploadDocument(payload: {
+    employeeId: string;
+    title: string;
+    documentType: EmployeeDocumentDto['documentType'];
+    fileName: string;
+    mimeType: string;
+    fileSizeBytes: number;
+    fileDataUrl: string;
+  }): Promise<EmployeeDocumentDto> {
+    const res = await axiosClient.post<EmployeeDocumentDto>('/hr/documents', payload);
+    return res.data;
+  },
+
+  async downloadDocument(
+    documentId: string,
+  ): Promise<{ fileName: string; mimeType: string; fileDataUrl: string }> {
+    const res = await axiosClient.get<{ fileName: string; mimeType: string; fileDataUrl: string }>(
+      `/hr/documents/${documentId}/download`,
+    );
+    return res.data;
+  },
+
+  async deleteDocument(documentId: string): Promise<void> {
+    await axiosClient.delete(`/hr/documents/${documentId}`);
+  },
+
+  async listPayroll(month: string): Promise<PayrollRecordDto[]> {
+    const res = await axiosClient.get<PayrollRecordDto[]>('/hr/payroll', { params: { month } });
+    return res.data;
+  },
+
+  async generatePayroll(payload: {
+    month: string;
+    workingDays?: number;
+  }): Promise<{ generatedCount: number; month: string }> {
+    const res = await axiosClient.post<{ generatedCount: number; month: string }>(
+      '/hr/payroll/generate',
+      payload,
+    );
+    return res.data;
+  },
+
+  async updatePayroll(
+    payrollId: string,
+    payload: {
+      workingDays: number;
+      baseSalary: number;
+      allowanceAmount: number;
+      deductionAmount: number;
+      remarks?: string;
+      status?: PayrollStatus;
+    },
+  ): Promise<PayrollRecordDto> {
+    const res = await axiosClient.put<PayrollRecordDto>(`/hr/payroll/${payrollId}`, payload);
+    return res.data;
+  },
+
+  async updatePayrollStatus(payrollId: string, status: PayrollStatus): Promise<PayrollRecordDto> {
+    const res = await axiosClient.patch<PayrollRecordDto>(`/hr/payroll/${payrollId}/status`, {
+      status,
+    });
+    return res.data;
+  },
+
+  async deletePayroll(payrollId: string): Promise<void> {
+    await axiosClient.delete(`/hr/payroll/${payrollId}`);
+  },
+
+  async getHrReportSummary(month: string): Promise<HrReportSummaryDto> {
+    const res = await axiosClient.get<HrReportSummaryDto>('/hr/reports/summary', {
+      params: { month },
     });
     return res.data;
   },

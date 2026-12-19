@@ -111,6 +111,108 @@ export interface DepartmentDto {
   employeeCount: number;
 }
 
+export type EmployeeAttendanceStatus = 'Present' | 'Absent' | 'Late' | 'HalfDay' | 'OnLeave';
+
+export interface EmployeeAttendanceEntryDto {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  departmentName: string;
+  designation: string;
+  photoUrl?: string | null;
+  attendanceDate: string;
+  status: EmployeeAttendanceStatus;
+  checkInTime: string;
+  checkOutTime: string;
+  remarks: string;
+  isMarked: boolean;
+}
+
+export interface EmployeeDocumentDto {
+  id: string;
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  departmentName: string;
+  title: string;
+  documentType: 'Contract' | 'Identity' | 'Certificate' | 'AppointmentLetter' | 'Resume' | 'Other';
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  uploadedByName: string;
+  uploadedAt: string;
+}
+
+export type PayrollStatus = 'Draft' | 'SubmittedToAccounts' | 'Paid';
+
+export interface PayrollRecordDto {
+  id: string;
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  departmentName: string;
+  designation: string;
+  photoUrl?: string | null;
+  payrollMonth: string;
+  workingDays: number;
+  presentDays: number;
+  absentDays: number;
+  leaveDays: number;
+  baseSalary: number;
+  allowanceAmount: number;
+  deductionAmount: number;
+  netSalary: number;
+  status: PayrollStatus;
+  remarks: string;
+  paidAt: string | null;
+}
+
+export interface HrReportSummaryDto {
+  month: string;
+  headcount: {
+    total: number;
+    active: number;
+    onLeave: number;
+    resigned: number;
+    terminated: number;
+    fullTime: number;
+    partTime: number;
+    contract: number;
+  };
+  departments: Array<{
+    departmentName: string;
+    total: number;
+    active: number;
+  }>;
+  attendance: {
+    totalLogs: number;
+    presentCount: number;
+    absentCount: number;
+    lateCount: number;
+    halfDayCount: number;
+    onLeaveCount: number;
+    attendanceRate: number;
+  };
+  leaves: {
+    pending: number;
+    approved: number;
+    rejected: number;
+    staffLeaves: number;
+    studentLeaves: number;
+  };
+  payroll: {
+    recordCount: number;
+    draftCount: number;
+    submittedCount: number;
+    paidCount: number;
+    totalBase: number;
+    totalAllowances: number;
+    totalDeductions: number;
+    totalNet: number;
+  };
+  documentCount: number;
+}
+
 export interface AttendanceRecordDto {
   id: string;
   studentId: string;

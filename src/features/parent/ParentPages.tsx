@@ -14,6 +14,7 @@ import { LeaveMessageCard } from '../../components/common/LeaveMessageCard';
 import { StudentProfileModal } from '../../components/common/StudentProfileModal';
 import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
 import { PrintableResultModal } from '../../components/print/PrintableResultModal';
+import { ExamRoutineTable } from '../shared/ExamRoutineTable';
 import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
 import { DatePickerField, FormField, SelectField, TextareaField } from '../../components/forms/FormFields';
 import { useToastState } from '../../hooks/useToast';
@@ -28,6 +29,7 @@ import { studentsService } from '../../services/studentsService';
 import type {
   AttendanceRecordDto,
   ExamResultDto,
+  ExamRoutineDto,
   HomeworkDto,
   LeaveRequestDto,
   LinkedChildSummaryDto,
@@ -400,9 +402,12 @@ export function ParentHomeworkPage() {
 
 export function ParentResultsPage() {
   const { schoolSettings } = useAuth();
+  const [activeTab, setActiveTab] = useState<'results' | 'routine'>('results');
   const [rows, setRows] = useState<ExamResultDto[]>([]);
+  const [routines, setRoutines] = useState<ExamRoutineDto[]>([]);
   const [printResult, setPrintResult] = useState<ExamResultDto | null>(null);
   const [loading, setLoading] = useState(false);
+  const [routineLoading, setRoutineLoading] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -418,6 +423,13 @@ export function ParentResultsPage() {
       .then(setRows)
       .catch(() => setRows([]))
       .finally(() => setLoading(false));
+
+    setRoutineLoading(true);
+    void examsService
+      .listRoutines()
+      .then(setRoutines)
+      .catch(() => setRoutines([]))
+      .finally(() => setRoutineLoading(false));
   }, []);
 
   const cols: DataColumn<ExamResultDto>[] = [
@@ -461,17 +473,52 @@ export function ParentResultsPage() {
   return (
     <DashboardLayout
       expectedRole="parent"
-      title="Published Results & Report Cards"
-      subtitle="Only officially published results for your linked children are shown here"
+      title="Exams, Results & Report Cards"
+      subtitle="View officially published results and upcoming exam timetables for your linked children"
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        emptyTitle="No published results"
-        emptyDescription="Published examination results for your linked children will appear here."
-      />
+      <div className="mb-4 inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1 print:hidden">
+        {(
+          [
+            { id: 'results', label: `Published Results (${rows.length})` },
+            { id: 'routine', label: `Exam Routine (${routines.length})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === tab.id ? 'bg-[#0a3b54] text-white' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'results' ? (
+        <DataTable
+          columns={cols}
+          rows={rows}
+          rowKey={(r) => r.id}
+          isLoading={loading}
+          emptyTitle="No published results"
+          emptyDescription="Published examination results for your linked children will appear here."
+        />
+      ) : routineLoading ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+          Loading exam routine...
+        </div>
+      ) : (
+        <ExamRoutineTable
+          routines={routines}
+          title="Children's Exam Routine / Timetable"
+          showClassColumn={true}
+          emptyTitle="No exam routine published yet"
+          emptyDescription="Exam dates, times, and hall numbers for your children's classes will appear here once scheduled."
+        />
+      )}
+
       <PrintableResultModal
         open={Boolean(printResult)}
         onClose={() => setPrintResult(null)}

@@ -22,6 +22,7 @@ import { ToastContainer } from '../../components/common/ToastContainer';
 import { LeaveMessageCard } from '../../components/common/LeaveMessageCard';
 import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
 import { PrintableResultModal } from '../../components/print/PrintableResultModal';
+import { ExamRoutineTable } from '../shared/ExamRoutineTable';
 import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
 import { DatePickerField, FormField, TextareaField } from '../../components/forms/FormFields';
 import { useToastState } from '../../hooks/useToast';
@@ -35,6 +36,7 @@ import { noticesService } from '../../services/noticesService';
 import type {
   AttendanceRecordDto,
   ExamResultDto,
+  ExamRoutineDto,
   HomeworkDto,
   LeaveRequestDto,
   NoticeDto,
@@ -375,9 +377,12 @@ export function StudentHomeworkPage() {
 
 export function StudentExamsResultsPage() {
   const { schoolSettings } = useAuth();
+  const [activeTab, setActiveTab] = useState<'results' | 'routine'>('results');
   const [rows, setRows] = useState<ExamResultDto[]>([]);
+  const [routines, setRoutines] = useState<ExamRoutineDto[]>([]);
   const [printResult, setPrintResult] = useState<ExamResultDto | null>(null);
   const [loading, setLoading] = useState(false);
+  const [routineLoading, setRoutineLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
   const loadResults = useCallback(async () => {
@@ -392,9 +397,21 @@ export function StudentExamsResultsPage() {
     }
   }, []);
 
+  const loadRoutines = useCallback(async () => {
+    setRoutineLoading(true);
+    try {
+      setRoutines(await examsService.listRoutines());
+    } catch {
+      setRoutines([]);
+    } finally {
+      setRoutineLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadResults();
-  }, [loadResults]);
+    void loadRoutines();
+  }, [loadResults, loadRoutines]);
 
   const cols: DataColumn<ExamResultDto>[] = [
     { key: 'exam', header: 'Examination', render: (r) => r.examinationName },
@@ -428,19 +445,54 @@ export function StudentExamsResultsPage() {
   return (
     <DashboardLayout
       expectedRole="student"
-      title="My Published Results"
-      subtitle="Only your own officially published examination report cards are displayed here"
+      title="Exams & Published Results"
+      subtitle="View your officially published examination report cards and upcoming exam timetable"
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        error={apiError}
-        onRetry={() => void loadResults()}
-        emptyTitle="No published results"
-        emptyDescription="Published examination results strictly for your student account will appear here."
-      />
+      <div className="mb-4 inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1 print:hidden">
+        {(
+          [
+            { id: 'results', label: `Published Results (${rows.length})` },
+            { id: 'routine', label: `Exam Routine (${routines.length})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === tab.id ? 'bg-[#0a3b54] text-white' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'results' ? (
+        <DataTable
+          columns={cols}
+          rows={rows}
+          rowKey={(r) => r.id}
+          isLoading={loading}
+          error={apiError}
+          onRetry={() => void loadResults()}
+          emptyTitle="No published results"
+          emptyDescription="Published examination results strictly for your student account will appear here."
+        />
+      ) : routineLoading ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+          Loading exam routine...
+        </div>
+      ) : (
+        <ExamRoutineTable
+          routines={routines}
+          title="My Exam Routine / Timetable"
+          showClassColumn={false}
+          emptyTitle="No exam routine scheduled yet"
+          emptyDescription="Exam dates, times, and hall numbers for your class will appear here once published by the Exam Section."
+        />
+      )}
+
       <PrintableResultModal
         open={Boolean(printResult)}
         onClose={() => setPrintResult(null)}

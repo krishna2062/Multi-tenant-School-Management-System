@@ -9,10 +9,16 @@ import {
   CalendarOff,
   CheckCircle2,
   ClipboardCheck,
+  Download,
   FolderOpen,
   Pencil,
   Plus,
+  Printer,
+  Save,
+  Send,
   Trash2,
+  Upload,
+  X,
   XCircle,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
@@ -33,18 +39,25 @@ import {
   TextareaField,
 } from '../../components/forms/FormFields';
 import { ImageUploadField } from '../../components/forms/ImageUploadField';
+import { useAuth } from '../auth/AuthContext';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useToastState } from '../../hooks/useToast';
-import { formatCount, formatDateShort } from '../../lib/formatters';
+import { formatCount, formatCurrency, formatDateShort, formatPercent } from '../../lib/formatters';
 import { hrService } from '../../services/hrService';
 import { noticesService } from '../../services/noticesService';
 import { schoolService } from '../../services/schoolService';
 import type {
   DashboardMetricsDto,
   DepartmentDto,
+  EmployeeAttendanceEntryDto,
+  EmployeeAttendanceStatus,
+  EmployeeDocumentDto,
   EmployeeDto,
+  HrReportSummaryDto,
   LeaveRequestDto,
   NoticeDto,
+  PayrollRecordDto,
+  PayrollStatus,
 } from '../../types/domain';
 
 function normalizeEmploymentType(val: string): 'Full-Time' | 'Part-Time' | 'Contract' {
@@ -585,34 +598,636 @@ export function HrDepartmentsPage() {
   );
 }
 
+const DOC_TYPE_OPTIONS: Array<{ value: EmployeeDocumentDto['documentType']; label: string }> = [
+  { value: 'Contract', label: 'Employment Contract' },
+  { value: 'AppointmentLetter', label: 'Appointment Letter' },
+  { value: 'Identity', label: 'Identity / Citizenship' },
+  { value: 'Certificate', label: 'Academic Certificate' },
+  { value: 'Resume', label: 'Resume / CV' },
+  { value: 'Other', label: 'Other Document' },
+];
+
+const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
+const ALLOWED_UPLOAD_MIMES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export function HrDocumentsPage() {
+  const { toasts, pushToast, dismissToast } = useToastState();
+  const [docs, setDocs] = useState<EmployeeDocumentDto[]>([]);
+  const [employees, setEmployees] = useState<EmployeeDto[]>([]);
+  const [employeeFilter, setEmployeeFilter] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<EmployeeDocumentDto | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const [empId, setEmpId] = useState('');
+  const [title, setTitle] = useState('');
+  const [docType, setDocType] = useState<EmployeeDocumentDto['documentType']>('Contract');
+  const [selectedFile, setSelectedFile] = useState<{
+    fileName: string;
+    mimeType: string;
+    fileSizeBytes: number;
+    fileDataUrl: string;
+  } | null>(null);
+
+  useEffect(() => {
+    void hrService
+      .listEmployees({ page: 1, pageSize: 100 })
+      .then((res) => {
+        setEmployees(res.items);
+        if (res.items[0]) setEmpId(res.items[0].id);
+      })
+      .catch(() => {});
+  }, []);
+
+  const loadDocs = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setDocs(await hrService.listDocuments(employeeFilter ? { employeeId: employeeFilter } : undefined));
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load documents.');
+    } finally {
+      setLoading(false);
+    }
+  }, [employeeFilter]);
+
+  useEffect(() => {
+    void loadDocs();
+  }, [loadDocs]);
+
+  const handleFileChange = (file: File | undefined) => {
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+    const mime = file.type.toLowerCase();
+    if (!ALLOWED_UPLOAD_MIMES.has(mime)) {
+      pushToast({
+        variant: 'error',
+        title: 'Unsupported File Type',
+        description: 'Allowed formats: PDF, PNG, JPG, JPEG, WEBP, DOC, DOCX.',
+      });
+      setSelectedFile(null);
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      pushToast({
+        variant: 'error',
+        title: 'File Too Large',
+        description: 'Maximum document size is 3 MB.',
+      });
+      setSelectedFile(null);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setSelectedFile({
+          fileName: file.name,
+          mimeType: mime,
+          fileSizeBytes: file.size,
+          fileDataUrl: reader.result,
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleUpload = async () => {
+    if (!empId || !title.trim() || !selectedFile) {
+      pushToast({
+        variant: 'warning',
+        title: 'Missing Information',
+        description: 'Please select an employee, enter a title, and attach a valid file.',
+      });
+      return;
+    }
+    setUploading(true);
+    try {
+      await hrService.uploadDocument({
+        employeeId: empId,
+        title: title.trim(),
+        documentType: docType,
+        ...selectedFile,
+      });
+      pushToast({ variant: 'success', title: 'Document Uploaded' });
+      setUploadOpen(false);
+      setTitle('');
+      setSelectedFile(null);
+      void loadDocs();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Upload Failed',
+        description: (err as { message?: string })?.message,
+      });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDownload = async (doc: EmployeeDocumentDto) => {
+    try {
+      const file = await hrService.downloadDocument(doc.id);
+      const link = document.createElement('a');
+      link.href = file.fileDataUrl;
+      link.download = file.fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Download Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await hrService.deleteDocument(deleteTarget.id);
+      pushToast({ variant: 'success', title: 'Document Deleted' });
+      setDeleteTarget(null);
+      void loadDocs();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Delete Failed',
+        description: (err as { message?: string })?.message,
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const cols: DataColumn<EmployeeDocumentDto>[] = [
+    {
+      key: 'title',
+      header: 'Document',
+      render: (d) => (
+        <div>
+          <div className="font-semibold text-slate-900">{d.title}</div>
+          <div className="text-[11px] text-slate-500">
+            {d.fileName} · {formatBytes(d.fileSizeBytes)}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'employee',
+      header: 'Employee',
+      render: (d) => (
+        <div>
+          <div className="font-medium text-slate-900">{d.employeeName}</div>
+          <div className="text-[11px] text-slate-500">
+            {d.employeeCode} · {d.departmentName}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'type',
+      header: 'Category',
+      render: (d) => (
+        <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+          {d.documentType}
+        </span>
+      ),
+    },
+    {
+      key: 'uploaded',
+      header: 'Uploaded',
+      render: (d) => (
+        <div className="text-xs text-slate-600">
+          <div>{formatDateShort(d.uploadedAt)}</div>
+          <div className="text-[10px] text-slate-400">by {d.uploadedByName}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      render: (d) => (
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void handleDownload(d)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="h-3 w-3" />
+            Download
+          </button>
+          <button
+            type="button"
+            onClick={() => setDeleteTarget(d)}
+            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+          >
+            <Trash2 className="h-3 w-3" />
+            Delete
+          </button>
+        </div>
+      ),
+    },
+  ];
+
   return (
     <DashboardLayout
       expectedRole="hr"
       title="Employee Documents"
-      subtitle="Verified contracts, identity files, and qualification records"
+      subtitle="Upload, organize, download, and manage contracts, identity files, and qualification certificates"
+      actions={
+        <button
+          type="button"
+          onClick={() => {
+            if (!empId && employees[0]) setEmpId(employees[0].id);
+            setUploadOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] whitespace-nowrap shrink-0"
+        >
+          <Upload className="h-3.5 w-3.5" />
+          Upload Document
+        </button>
+      }
     >
-      <EmptyState
-        icon={<FolderOpen className="h-5 w-5" />}
-        title="No employee documents uploaded"
-        description="Uploaded HR documents with validated file types and size limits will appear here."
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="text-xs text-slate-600">
+          Total stored files: <span className="font-semibold text-slate-900">{docs.length}</span> (Max 3 MB per file)
+        </div>
+        <select
+          aria-label="Filter by employee"
+          value={employeeFilter}
+          onChange={(e) => setEmployeeFilter(e.target.value)}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+        >
+          <option value="">All Employees</option>
+          {employees.map((e) => (
+            <option key={e.id} value={e.id}>
+              {e.fullName} ({e.employeeCode})
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <DataTable
+        columns={cols}
+        rows={docs}
+        rowKey={(d) => d.id}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadDocs()}
+        emptyTitle="No employee documents uploaded"
+        emptyDescription="Click Upload Document to store contracts, IDs, certificates, or appointment letters."
       />
+
+      <FormModal
+        isOpen={uploadOpen}
+        onClose={() => setUploadOpen(false)}
+        title="Upload Employee Document"
+      >
+        <div className="space-y-4">
+          <label className="block text-xs font-medium text-slate-700">
+            Employee *
+            <select
+              value={empId}
+              onChange={(e) => setEmpId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+            >
+              <option value="">Select employee...</option>
+              {employees.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.fullName} ({e.employeeCode}) — {e.departmentName}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-slate-700">
+            Document Title *
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g. Citizenship Certificate / Signed Contract"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
+            />
+          </label>
+          <label className="block text-xs font-medium text-slate-700">
+            Document Category *
+            <select
+              value={docType}
+              onChange={(e) => setDocType(e.target.value as EmployeeDocumentDto['documentType'])}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+            >
+              {DOC_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-slate-700">
+            File (PDF, PNG, JPG, WEBP, DOC, DOCX — max 3 MB) *
+            <input
+              type="file"
+              accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+              onChange={(e) => handleFileChange(e.target.files?.[0])}
+              className="mt-1 block w-full rounded-lg border border-slate-300 bg-white p-2 text-xs text-slate-700"
+            />
+          </label>
+          {selectedFile && (
+            <div className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              Selected: <span className="font-semibold">{selectedFile.fileName}</span> ({formatBytes(selectedFile.fileSizeBytes)})
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setUploadOpen(false)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => void handleUpload()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] disabled:opacity-50"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              {uploading ? 'Uploading...' : 'Save Document'}
+            </button>
+          </div>
+        </div>
+      </FormModal>
+
+      <ConfirmationDialog
+        isOpen={Boolean(deleteTarget)}
+        title="Delete Document"
+        description={`Permanently delete "${deleteTarget?.title}" for ${deleteTarget?.employeeName}?`}
+        confirmLabel="Delete"
+        variant="danger"
+        isLoading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleDelete()}
+      />
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
 }
 
+const ATT_STATUS_OPTIONS: Array<{ value: EmployeeAttendanceStatus; label: string }> = [
+  { value: 'Present', label: 'Present' },
+  { value: 'Absent', label: 'Absent' },
+  { value: 'Late', label: 'Late' },
+  { value: 'HalfDay', label: 'Half Day' },
+  { value: 'OnLeave', label: 'On Leave' },
+];
+
 export function HrAttendancePage() {
+  const { toasts, pushToast, dismissToast } = useToastState();
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [entries, setEntries] = useState<EmployeeAttendanceEntryDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const loadAttendance = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setEntries(await hrService.listEmployeeAttendance(date));
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load staff attendance.');
+    } finally {
+      setLoading(false);
+    }
+  }, [date]);
+
+  useEffect(() => {
+    void loadAttendance();
+  }, [loadAttendance]);
+
+  const updateRow = (
+    employeeId: string,
+    patch: Partial<Pick<EmployeeAttendanceEntryDto, 'status' | 'checkInTime' | 'checkOutTime' | 'remarks'>>,
+  ) => {
+    setEntries((prev) =>
+      prev.map((row) => (row.employeeId === employeeId ? { ...row, ...patch } : row)),
+    );
+  };
+
+  const markAllPresent = () => {
+    setEntries((prev) => prev.map((r) => ({ ...r, status: 'Present' })));
+  };
+
+  const handleSave = async () => {
+    if (entries.length === 0) return;
+    setSaving(true);
+    try {
+      const res = await hrService.saveEmployeeAttendanceBatch({
+        attendanceDate: date,
+        entries: entries.map((e) => ({
+          employeeId: e.employeeId,
+          status: e.status,
+          checkInTime: e.checkInTime,
+          checkOutTime: e.checkOutTime,
+          remarks: e.remarks,
+        })),
+      });
+      pushToast({
+        variant: 'success',
+        title: 'Attendance Saved',
+        description: `Recorded attendance for ${res.savedCount} staff members on ${formatDateShort(date)}.`,
+      });
+      void loadAttendance();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Save Failed',
+        description: (err as { message?: string })?.message,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const counts = entries.reduce(
+    (acc, r) => {
+      acc[r.status] = (acc[r.status] ?? 0) + 1;
+      return acc;
+    },
+    {} as Record<string, number>,
+  );
+
   return (
     <DashboardLayout
       expectedRole="hr"
       title="Employee Attendance"
-      subtitle="Daily check-in/out and staff attendance registers"
+      subtitle="Daily check-in/out register saved directly to PostgreSQL and linked with monthly payroll"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={entries.length === 0}
+            onClick={markAllPresent}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+            Mark All Present
+          </button>
+          <button
+            type="button"
+            disabled={saving || entries.length === 0}
+            onClick={() => void handleSave()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+          >
+            <Save className="h-3.5 w-3.5" />
+            {saving ? 'Saving...' : 'Save Attendance'}
+          </button>
+        </div>
+      }
     >
-      <EmptyState
-        icon={<ClipboardCheck className="h-5 w-5" />}
-        title="No staff attendance entries"
-        description="Daily staff attendance logs will appear here once employees are registered."
-      />
+      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+        <div className="rounded-xl border border-slate-200 bg-white p-3 sm:col-span-2">
+          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            Attendance Date
+            <input
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-900"
+            />
+          </label>
+        </div>
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-center">
+          <div className="text-[10px] font-semibold uppercase text-emerald-700">Present</div>
+          <div className="text-lg font-bold text-emerald-900">{counts.Present ?? 0}</div>
+        </div>
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-center">
+          <div className="text-[10px] font-semibold uppercase text-rose-700">Absent</div>
+          <div className="text-lg font-bold text-rose-900">{counts.Absent ?? 0}</div>
+        </div>
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-center">
+          <div className="text-[10px] font-semibold uppercase text-amber-700">Late / Half</div>
+          <div className="text-lg font-bold text-amber-900">
+            {(counts.Late ?? 0) + (counts.HalfDay ?? 0)}
+          </div>
+        </div>
+        <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-center">
+          <div className="text-[10px] font-semibold uppercase text-blue-700">On Leave</div>
+          <div className="text-lg font-bold text-blue-900">{counts.OnLeave ?? 0}</div>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="rounded-xl border border-slate-200 bg-white py-12 text-center text-xs text-slate-500">
+          Loading staff roster...
+        </div>
+      ) : apiError ? (
+        <ErrorState message={apiError} onRetry={() => void loadAttendance()} />
+      ) : entries.length === 0 ? (
+        <EmptyState
+          icon={<ClipboardCheck className="h-5 w-5" />}
+          title="No active employees found"
+          description="Register employees first to record daily staff attendance."
+        />
+      ) : (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                <th className="px-4 py-3">Employee</th>
+                <th className="px-3 py-3">Department</th>
+                <th className="px-3 py-3">Status</th>
+                <th className="px-3 py-3">Check-In</th>
+                <th className="px-3 py-3">Check-Out</th>
+                <th className="px-3 py-3">Remarks</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {entries.map((row) => (
+                <tr key={row.employeeId} className="hover:bg-slate-50/60">
+                  <td className="px-4 py-2.5">
+                    <div className="flex items-center gap-2.5">
+                      <Avatar src={row.photoUrl} name={row.fullName} size="sm" />
+                      <div>
+                        <div className="font-semibold text-slate-900">{row.fullName}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {row.employeeCode} · {row.designation}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 text-slate-700">{row.departmentName}</td>
+                  <td className="px-3 py-2.5">
+                    <select
+                      value={row.status}
+                      onChange={(e) =>
+                        updateRow(row.employeeId, {
+                          status: e.target.value as EmployeeAttendanceStatus,
+                        })
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+                    >
+                      {ATT_STATUS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <input
+                      type="time"
+                      value={row.checkInTime}
+                      onChange={(e) => updateRow(row.employeeId, { checkInTime: e.target.value })}
+                      className="rounded-lg border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                    />
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <input
+                      type="time"
+                      value={row.checkOutTime}
+                      onChange={(e) => updateRow(row.employeeId, { checkOutTime: e.target.value })}
+                      className="rounded-lg border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                    />
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <input
+                      type="text"
+                      value={row.remarks}
+                      onChange={(e) => updateRow(row.employeeId, { remarks: e.target.value })}
+                      placeholder="Optional note..."
+                      className="w-full min-w-[140px] rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-800"
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
 }
@@ -700,34 +1315,678 @@ export function HrLeavesPage() {
   );
 }
 
+function payrollBadgeClass(status: PayrollStatus): string {
+  if (status === 'Paid') return 'bg-emerald-50 text-emerald-700 border border-emerald-200';
+  if (status === 'SubmittedToAccounts') return 'bg-blue-50 text-blue-700 border border-blue-200';
+  return 'bg-amber-50 text-amber-700 border border-amber-200';
+}
+
 export function HrPayrollPage() {
+  const { schoolSettings } = useAuth();
+  const { toasts, pushToast, dismissToast } = useToastState();
+  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [workingDaysInput, setWorkingDaysInput] = useState(26);
+  const [rows, setRows] = useState<PayrollRecordDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [editTarget, setEditTarget] = useState<PayrollRecordDto | null>(null);
+  const [editWorkingDays, setEditWorkingDays] = useState(26);
+  const [editBase, setEditBase] = useState(0);
+  const [editAllowance, setEditAllowance] = useState(0);
+  const [editDeduction, setEditDeduction] = useState(0);
+  const [editRemarks, setEditRemarks] = useState('');
+  const [editStatus, setEditStatus] = useState<PayrollStatus>('Draft');
+  const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<PayrollRecordDto | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [payslipTarget, setPayslipTarget] = useState<PayrollRecordDto | null>(null);
+
+  const loadPayroll = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setRows(await hrService.listPayroll(month));
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load payroll records.');
+    } finally {
+      setLoading(false);
+    }
+  }, [month]);
+
+  useEffect(() => {
+    void loadPayroll();
+  }, [loadPayroll]);
+
+  const handleGenerate = async () => {
+    setGenerating(true);
+    try {
+      const res = await hrService.generatePayroll({
+        month,
+        workingDays: workingDaysInput,
+      });
+      pushToast({
+        variant: 'success',
+        title: 'Payroll Generated',
+        description: `Calculated attendance-adjusted payroll for ${res.generatedCount} employee(s) for ${month}.`,
+      });
+      void loadPayroll();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Generation Failed',
+        description: (err as { message?: string })?.message,
+      });
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const openEdit = (p: PayrollRecordDto) => {
+    setEditTarget(p);
+    setEditWorkingDays(p.workingDays);
+    setEditBase(p.baseSalary);
+    setEditAllowance(p.allowanceAmount);
+    setEditDeduction(p.deductionAmount);
+    setEditRemarks(p.remarks);
+    setEditStatus(p.status);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editTarget) return;
+    setSaving(true);
+    try {
+      await hrService.updatePayroll(editTarget.id, {
+        workingDays: editWorkingDays,
+        baseSalary: editBase,
+        allowanceAmount: editAllowance,
+        deductionAmount: editDeduction,
+        remarks: editRemarks,
+        status: editStatus,
+      });
+      pushToast({ variant: 'success', title: 'Payroll Updated' });
+      setEditTarget(null);
+      void loadPayroll();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Update Failed',
+        description: (err as { message?: string })?.message,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleStatusChange = async (p: PayrollRecordDto, status: PayrollStatus) => {
+    try {
+      await hrService.updatePayrollStatus(p.id, status);
+      pushToast({
+        variant: 'success',
+        title: `Status Updated to ${status}`,
+      });
+      void loadPayroll();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Status Update Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await hrService.deletePayroll(deleteTarget.id);
+      pushToast({ variant: 'success', title: 'Payroll Record Deleted' });
+      setDeleteTarget(null);
+      void loadPayroll();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Delete Failed',
+        description: (err as { message?: string })?.message,
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const totalBase = rows.reduce((s, r) => s + r.baseSalary, 0);
+  const totalDed = rows.reduce((s, r) => s + r.deductionAmount, 0);
+  const totalNet = rows.reduce((s, r) => s + r.netSalary, 0);
+
+  const cols: DataColumn<PayrollRecordDto>[] = [
+    {
+      key: 'emp',
+      header: 'Employee',
+      render: (r) => (
+        <div className="flex items-center gap-2.5">
+          <Avatar src={r.photoUrl} name={r.fullName} size="sm" />
+          <div>
+            <div className="font-semibold text-slate-900">{r.fullName}</div>
+            <div className="text-[11px] text-slate-500">
+              {r.employeeCode} · {r.departmentName}
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'att',
+      header: 'Attendance',
+      render: (r) => (
+        <div className="text-xs text-slate-700">
+          P: <span className="font-semibold text-emerald-700">{r.presentDays}</span> · A:{' '}
+          <span className="font-semibold text-rose-700">{r.absentDays}</span> · L: {r.leaveDays}
+          <div className="text-[10px] text-slate-400">of {r.workingDays} working days</div>
+        </div>
+      ),
+    },
+    { key: 'base', header: 'Base', align: 'right', render: (r) => formatCurrency(r.baseSalary) },
+    { key: 'allow', header: 'Allowance', align: 'right', render: (r) => formatCurrency(r.allowanceAmount) },
+    { key: 'ded', header: 'Deduction', align: 'right', render: (r) => formatCurrency(r.deductionAmount) },
+    {
+      key: 'net',
+      header: 'Net Salary',
+      align: 'right',
+      render: (r) => <span className="font-bold text-slate-900">{formatCurrency(r.netSalary)}</span>,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (r) => (
+        <span className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${payrollBadgeClass(r.status)}`}>
+          {r.status === 'SubmittedToAccounts' ? 'Submitted' : r.status}
+        </span>
+      ),
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      render: (r) => (
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => openEdit(r)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Pencil className="h-3 w-3" />
+            Edit
+          </button>
+          {r.status === 'Draft' && (
+            <button
+              type="button"
+              onClick={() => void handleStatusChange(r, 'SubmittedToAccounts')}
+              className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-700"
+            >
+              <Send className="h-3 w-3" />
+              Submit
+            </button>
+          )}
+          {r.status === 'SubmittedToAccounts' && (
+            <button
+              type="button"
+              onClick={() => void handleStatusChange(r, 'Paid')}
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
+            >
+              <CheckCircle2 className="h-3 w-3" />
+              Mark Paid
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setPayslipTarget(r)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Printer className="h-3 w-3" />
+            Slip
+          </button>
+          {r.status === 'Draft' && (
+            <button
+              type="button"
+              onClick={() => setDeleteTarget(r)}
+              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  const liveNetPreview = Math.max(0, editBase + editAllowance - editDeduction);
+
   return (
     <DashboardLayout
       expectedRole="hr"
-      title="Payroll Coordination"
-      subtitle="Prepare monthly attendance-adjusted payroll drafts for Accounting review"
+      title="Payroll & Salary Management"
+      subtitle="Auto-generate attendance-adjusted monthly payroll, submit to Accounts, mark paid, and print payslips"
     >
-      <EmptyState
-        icon={<Banknote className="h-5 w-5" />}
-        title="No payroll runs drafted"
-        description="Monthly payroll drafts coordinated between HR and Accounting will appear here."
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="block text-xs font-medium text-slate-700">
+            Payroll Month
+            <input
+              type="month"
+              value={month}
+              onChange={(e) => setMonth(e.target.value)}
+              className="mt-1 block rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900"
+            />
+          </label>
+          <label className="block text-xs font-medium text-slate-700">
+            Working Days
+            <input
+              type="number"
+              min={1}
+              max={31}
+              value={workingDaysInput}
+              onChange={(e) => setWorkingDaysInput(Math.max(1, Math.min(31, Number(e.target.value) || 26)))}
+              className="mt-1 block w-24 rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900"
+            />
+          </label>
+        </div>
+        <button
+          type="button"
+          disabled={generating}
+          onClick={() => void handleGenerate()}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] disabled:opacity-50"
+        >
+          <Banknote className="h-4 w-4" />
+          {generating ? 'Generating...' : 'Generate Monthly Payroll'}
+        </button>
+      </div>
+
+      <div className="mb-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard label="Payroll Entries" value={formatCount(rows.length)} icon={<Banknote className="h-5 w-5" />} />
+        <StatCard label="Total Base Salary" value={formatCurrency(totalBase)} icon={<Briefcase className="h-5 w-5" />} />
+        <StatCard label="Total Deductions" value={formatCurrency(totalDed)} icon={<XCircle className="h-5 w-5" />} />
+        <StatCard label="Net Payroll" value={formatCurrency(totalNet)} icon={<CheckCircle2 className="h-5 w-5" />} />
+      </div>
+
+      <DataTable
+        columns={cols}
+        rows={rows}
+        rowKey={(r) => r.id}
+        isLoading={loading}
+        error={apiError}
+        onRetry={() => void loadPayroll()}
+        emptyTitle={`No payroll records for ${month}`}
+        emptyDescription="Click Generate Monthly Payroll to compute draft salaries using base salary and monthly staff attendance."
       />
+
+      <FormModal
+        isOpen={Boolean(editTarget)}
+        onClose={() => setEditTarget(null)}
+        title={`Edit Payroll — ${editTarget?.fullName ?? ''}`}
+      >
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-medium text-slate-700">
+              Working Days
+              <input
+                type="number"
+                min={1}
+                max={31}
+                value={editWorkingDays}
+                onChange={(e) => setEditWorkingDays(Number(e.target.value) || 26)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="block text-xs font-medium text-slate-700">
+              Status
+              <select
+                value={editStatus}
+                onChange={(e) => setEditStatus(e.target.value as PayrollStatus)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+              >
+                <option value="Draft">Draft</option>
+                <option value="SubmittedToAccounts">Submitted to Accounts</option>
+                <option value="Paid">Paid</option>
+              </select>
+            </label>
+            <label className="block text-xs font-medium text-slate-700">
+              Base Salary (NPR)
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={editBase}
+                onChange={(e) => setEditBase(Number(e.target.value) || 0)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="block text-xs font-medium text-slate-700">
+              Allowance (NPR)
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={editAllowance}
+                onChange={(e) => setEditAllowance(Number(e.target.value) || 0)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="block text-xs font-medium text-slate-700">
+              Deduction (NPR)
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={editDeduction}
+                onChange={(e) => setEditDeduction(Number(e.target.value) || 0)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <div className="flex flex-col justify-end rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase text-emerald-700">Net Salary Preview</div>
+              <div className="text-sm font-bold text-emerald-900">{formatCurrency(liveNetPreview)}</div>
+            </div>
+          </div>
+          <label className="block text-xs font-medium text-slate-700">
+            Remarks
+            <textarea
+              rows={2}
+              value={editRemarks}
+              onChange={(e) => setEditRemarks(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setEditTarget(null)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSaveEdit()}
+              className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb] disabled:opacity-50"
+            >
+              {saving ? 'Saving...' : 'Save Payroll'}
+            </button>
+          </div>
+        </div>
+      </FormModal>
+
+      {payslipTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 print:static print:bg-white print:p-0">
+          <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl print:max-h-none print:max-w-none print:rounded-none print:shadow-none">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3 print:hidden">
+              <h3 className="text-sm font-semibold text-slate-900">Employee Payslip — {payslipTarget.payrollMonth}</h3>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Print Payslip
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPayslipTarget(null)}
+                  className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="overflow-y-auto p-6 print:overflow-visible print:p-2">
+              <div className="print-area border-2 border-slate-800 bg-white p-6 text-xs text-slate-900">
+                <div className="flex items-center gap-4 border-b-2 border-slate-800 pb-4">
+                  {schoolSettings?.logoUrl && (
+                    <img
+                      src={schoolSettings.logoUrl}
+                      alt={schoolSettings.schoolName}
+                      className="h-14 w-14 rounded-lg border border-slate-200 object-contain p-1"
+                    />
+                  )}
+                  <div className="flex-1 text-center">
+                    <h2 className="text-lg font-extrabold uppercase">{schoolSettings?.schoolName || 'School'}</h2>
+                    {schoolSettings?.address && <p className="text-[11px] text-slate-600">{schoolSettings.address}</p>}
+                    {schoolSettings?.panNo && <p className="text-[11px] font-semibold">PAN No: {schoolSettings.panNo}</p>}
+                    <div className="mt-1 inline-block bg-slate-900 px-3 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                      Salary Payslip — {payslipTarget.payrollMonth}
+                    </div>
+                  </div>
+                </div>
+                <div className="my-4 grid grid-cols-2 gap-2 rounded-lg border border-slate-300 bg-slate-50 p-3">
+                  <div><span className="text-slate-500">Employee:</span> <span className="font-bold">{payslipTarget.fullName}</span></div>
+                  <div><span className="text-slate-500">Code:</span> <span className="font-mono font-semibold">{payslipTarget.employeeCode}</span></div>
+                  <div><span className="text-slate-500">Department:</span> {payslipTarget.departmentName}</div>
+                  <div><span className="text-slate-500">Designation:</span> {payslipTarget.designation}</div>
+                  <div><span className="text-slate-500">Attendance:</span> P {payslipTarget.presentDays} / A {payslipTarget.absentDays} / L {payslipTarget.leaveDays} (of {payslipTarget.workingDays})</div>
+                  <div><span className="text-slate-500">Status:</span> <span className="font-bold uppercase">{payslipTarget.status}</span></div>
+                </div>
+                <table className="w-full border-collapse border border-slate-400">
+                  <thead>
+                    <tr className="bg-slate-100 font-bold uppercase">
+                      <th className="border border-slate-400 px-3 py-2 text-left">Description</th>
+                      <th className="border border-slate-400 px-3 py-2 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="border border-slate-400 px-3 py-2">Base Salary</td>
+                      <td className="border border-slate-400 px-3 py-2 text-right">{formatCurrency(payslipTarget.baseSalary)}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-400 px-3 py-2">Allowances</td>
+                      <td className="border border-slate-400 px-3 py-2 text-right">{formatCurrency(payslipTarget.allowanceAmount)}</td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-400 px-3 py-2">Deductions</td>
+                      <td className="border border-slate-400 px-3 py-2 text-right text-rose-700">- {formatCurrency(payslipTarget.deductionAmount)}</td>
+                    </tr>
+                    <tr className="bg-slate-50 font-bold">
+                      <td className="border border-slate-400 px-3 py-2">Net Payable Salary</td>
+                      <td className="border border-slate-400 px-3 py-2 text-right">{formatCurrency(payslipTarget.netSalary)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                {payslipTarget.remarks && (
+                  <p className="mt-3 text-[11px] text-slate-600"><span className="font-semibold">Remarks:</span> {payslipTarget.remarks}</p>
+                )}
+                <div className="mt-10 grid grid-cols-3 gap-6 text-center">
+                  <div><div className="mx-auto mb-1 h-7 w-28 border-b border-slate-500" /><div>Employee Signature</div></div>
+                  <div><div className="mx-auto mb-1 h-7 w-28 border-b border-slate-500" /><div>HR / Accountant</div></div>
+                  <div><div className="mx-auto mb-1 h-7 w-28 border-b border-slate-500" /><div>Principal</div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmationDialog
+        isOpen={Boolean(deleteTarget)}
+        title="Delete Payroll Record"
+        description={`Delete draft payroll record for ${deleteTarget?.fullName} (${deleteTarget?.payrollMonth})?`}
+        confirmLabel="Delete"
+        variant="danger"
+        isLoading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleDelete()}
+      />
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
 }
 
 export function HrReportsPage() {
+  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [report, setReport] = useState<HrReportSummaryDto | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const loadReport = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      setReport(await hrService.getHrReportSummary(month));
+    } catch (err) {
+      setApiError((err as { message?: string })?.message || 'Failed to load HR reports.');
+    } finally {
+      setLoading(false);
+    }
+  }, [month]);
+
+  useEffect(() => {
+    void loadReport();
+  }, [loadReport]);
+
   return (
     <DashboardLayout
       expectedRole="hr"
       title="HR & Staff Reports"
-      subtitle="Headcount, attendance, and leave utilization summaries (excludes financial ledgers)"
+      subtitle="Live PostgreSQL aggregates for headcount, department breakdown, monthly attendance, leaves, and payroll"
+      actions={
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          <input
+            type="month"
+            value={month}
+            onChange={(e) => setMonth(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-900"
+          />
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Print Report
+          </button>
+        </div>
+      }
     >
-      <EmptyState
-        icon={<Briefcase className="h-5 w-5" />}
-        title="No HR report data yet"
-        description="Headcount and leave reports execute against PostgreSQL employee records once populated."
-      />
+      {loading ? (
+        <div className="rounded-xl border border-slate-200 bg-white py-12 text-center text-xs text-slate-500">
+          Generating live HR report for {month}...
+        </div>
+      ) : apiError ? (
+        <ErrorState message={apiError} onRetry={() => void loadReport()} />
+      ) : !report ? (
+        <EmptyState
+          icon={<Briefcase className="h-5 w-5" />}
+          title="No HR report data yet"
+          description="Populate employees, attendance, and payroll to see monthly analytics."
+        />
+      ) : (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <StatCard
+              label="Total Staff"
+              value={formatCount(report.headcount.total)}
+              helperText={`${report.headcount.active} active · ${report.headcount.onLeave} on leave`}
+              icon={<Briefcase className="h-5 w-5" />}
+            />
+            <StatCard
+              label="Attendance Rate"
+              value={formatPercent(report.attendance.attendanceRate)}
+              helperText={`${report.attendance.totalLogs} log entries in ${report.month}`}
+              icon={<ClipboardCheck className="h-5 w-5" />}
+            />
+            <StatCard
+              label="Pending Leaves"
+              value={formatCount(report.leaves.pending)}
+              helperText={`${report.leaves.approved} approved · ${report.leaves.rejected} rejected`}
+              icon={<CalendarOff className="h-5 w-5" />}
+            />
+            <StatCard
+              label="Monthly Net Payroll"
+              value={formatCurrency(report.payroll.totalNet)}
+              helperText={`${report.payroll.paidCount}/${report.payroll.recordCount} paid · ${report.documentCount} docs`}
+              icon={<Banknote className="h-5 w-5" />}
+            />
+          </div>
+
+          <div className="grid gap-5 lg:grid-cols-2">
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <h3 className="mb-3 text-sm font-semibold text-slate-900">Department Headcount</h3>
+              {report.departments.length === 0 ? (
+                <p className="text-xs text-slate-500">No departments created yet.</p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                      <th className="py-2">Department</th>
+                      <th className="py-2 text-right">Active</th>
+                      <th className="py-2 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {report.departments.map((d) => (
+                      <tr key={d.departmentName}>
+                        <td className="py-2 font-medium text-slate-900">{d.departmentName}</td>
+                        <td className="py-2 text-right text-emerald-700">{d.active}</td>
+                        <td className="py-2 text-right font-semibold text-slate-900">{d.total}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              <div className="mt-4 flex flex-wrap gap-3 border-t border-slate-100 pt-3 text-[11px] text-slate-600">
+                <span>Full-Time: <strong>{report.headcount.fullTime}</strong></span>
+                <span>Part-Time: <strong>{report.headcount.partTime}</strong></span>
+                <span>Contract: <strong>{report.headcount.contract}</strong></span>
+                <span>Resigned: <strong>{report.headcount.resigned}</strong></span>
+                <span>Terminated: <strong>{report.headcount.terminated}</strong></span>
+              </div>
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <h3 className="mb-3 text-sm font-semibold text-slate-900">Attendance &amp; Payroll Breakdown ({report.month})</h3>
+              <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
+                <div className="rounded-lg bg-emerald-50 p-3">
+                  <div className="text-[10px] uppercase text-emerald-700">Present</div>
+                  <div className="text-base font-bold text-emerald-900">{report.attendance.presentCount}</div>
+                </div>
+                <div className="rounded-lg bg-rose-50 p-3">
+                  <div className="text-[10px] uppercase text-rose-700">Absent</div>
+                  <div className="text-base font-bold text-rose-900">{report.attendance.absentCount}</div>
+                </div>
+                <div className="rounded-lg bg-amber-50 p-3">
+                  <div className="text-[10px] uppercase text-amber-700">Late / Half Day</div>
+                  <div className="text-base font-bold text-amber-900">
+                    {report.attendance.lateCount + report.attendance.halfDayCount}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-4 space-y-1.5 border-t border-slate-100 pt-4 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Total Base Salary</span>
+                  <span className="font-semibold text-slate-900">{formatCurrency(report.payroll.totalBase)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Total Allowances</span>
+                  <span className="font-semibold text-emerald-700">+ {formatCurrency(report.payroll.totalAllowances)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Total Deductions</span>
+                  <span className="font-semibold text-rose-700">- {formatCurrency(report.payroll.totalDeductions)}</span>
+                </div>
+                <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-bold">
+                  <span className="text-slate-900">Net Payroll</span>
+                  <span className="text-slate-900">{formatCurrency(report.payroll.totalNet)}</span>
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-3 text-[11px] text-slate-600">
+                <span>Draft: <strong>{report.payroll.draftCount}</strong></span>
+                <span>Submitted: <strong>{report.payroll.submittedCount}</strong></span>
+                <span>Paid: <strong>{report.payroll.paidCount}</strong></span>
+                <span>Stored Documents: <strong>{report.documentCount}</strong></span>
+              </div>
+            </section>
+          </div>
+        </div>
+      )}
     </DashboardLayout>
   );
 }

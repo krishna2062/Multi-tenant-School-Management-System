@@ -31,6 +31,7 @@ import { StudentProfileModal } from '../../components/common/StudentProfileModal
 import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
 import { PrintableResultModal } from '../../components/print/PrintableResultModal';
 import { MarksEntryPanel } from '../shared/MarksEntryPanel';
+import { ExamRoutineTable } from '../shared/ExamRoutineTable';
 import { useAuth } from '../auth/AuthContext';
 import {
   DatePickerField,
@@ -53,6 +54,7 @@ import type {
   DashboardMetricsDto,
   ExaminationDto,
   ExamResultDto,
+  ExamRoutineDto,
   HomeworkDto,
   LeaveRequestDto,
   NoticeDto,
@@ -778,12 +780,14 @@ export function TeacherHomeworkPage() {
 export function TeacherMarksPage() {
   const { schoolSettings } = useAuth();
   const { toasts, pushToast, dismissToast } = useToastState();
-  const [activeTab, setActiveTab] = useState<'entry' | 'exams' | 'results'>('entry');
+  const [activeTab, setActiveTab] = useState<'entry' | 'exams' | 'routine' | 'results'>('entry');
   const [exams, setExams] = useState<ExaminationDto[]>([]);
+  const [routines, setRoutines] = useState<ExamRoutineDto[]>([]);
   const [results, setResults] = useState<ExamResultDto[]>([]);
   const [printResult, setPrintResult] = useState<ExamResultDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [resultsLoading, setResultsLoading] = useState(false);
+  const [routineLoading, setRoutineLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
   const loadExams = useCallback(async () => {
@@ -809,10 +813,22 @@ export function TeacherMarksPage() {
     }
   }, []);
 
+  const loadRoutines = useCallback(async () => {
+    setRoutineLoading(true);
+    try {
+      setRoutines(await examsService.listRoutines());
+    } catch {
+      setRoutines([]);
+    } finally {
+      setRoutineLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadExams();
     void loadResults();
-  }, [loadExams, loadResults]);
+    void loadRoutines();
+  }, [loadExams, loadResults, loadRoutines]);
 
   const cols: DataColumn<ExaminationDto>[] = [
     { key: 'name', header: 'Examination', render: (e) => e.name },
@@ -871,11 +887,12 @@ export function TeacherMarksPage() {
       title="Marks Entry & Result Publishing"
       subtitle="Class teachers can manually enter subject marks for every student in their class and publish results"
     >
-      <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1">
+      <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1 print:hidden">
         {(
           [
             { id: 'entry', label: 'Manual Marks Entry' },
             { id: 'results', label: `Results & Print (${results.length})` },
+            { id: 'routine', label: `Exam Routine (${routines.length})` },
             { id: 'exams', label: `Exam Schedule (${exams.length})` },
           ] as const
         ).map((tab) => (
@@ -913,6 +930,21 @@ export function TeacherMarksPage() {
           emptyDescription="Enter marks under Manual Marks Entry and submit them to the Exam Section for recheck and final publishing."
         />
       )}
+
+      {activeTab === 'routine' &&
+        (routineLoading ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+            Loading exam routine...
+          </div>
+        ) : (
+          <ExamRoutineTable
+            routines={routines}
+            title="School Exam Routine / Timetable"
+            showClassColumn={true}
+            emptyTitle="No exam routine published yet"
+            emptyDescription="Scheduled exam dates, times, and hall numbers will appear here once published by the Exam Section."
+          />
+        ))}
 
       {activeTab === 'exams' && (
         <DataTable

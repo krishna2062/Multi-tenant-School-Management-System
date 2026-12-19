@@ -1951,6 +1951,888 @@ hrRouter.patch(
   }),
 );
 
+// ---------------------------------------------------------------------------
+// HR Employee Attendance (daily batch)
+// ---------------------------------------------------------------------------
+const VALID_EMP_ATT_STATUS = new Set(['Present', 'Absent', 'Late', 'HalfDay', 'OnLeave']);
+const VALID_DOC_TYPES = new Set([
+  'Contract',
+  'Identity',
+  'Certificate',
+  'AppointmentLetter',
+  'Resume',
+  'Other',
+]);
+const ALLOWED_DOC_MIMES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+const MAX_DOC_BYTES = 3 * 1024 * 1024;
+const VALID_PAYROLL_STATUS = new Set(['Draft', 'SubmittedToAccounts', 'Paid']);
+
+function assertIsoDate(raw: unknown, label: string): string {
+  const s = String(raw ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    throw new HttpError(400, `${label} must be in YYYY-MM-DD format.`, 'INVALID_DATE');
+  }
+  return s;
+}
+
+function assertYearMonth(raw: unknown, label = 'Month'): string {
+  const s = String(raw ?? '').trim();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(s)) {
+    throw new HttpError(400, `${label} must be in YYYY-MM format.`, 'INVALID_MONTH');
+  }
+  return s;
+}
+
+function roundMoney(n: number): number {
+  return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+}
+
+hrRouter.get(
+  '/attendance',
+  requireRoles('admin', 'hr'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const dateStr = assertIsoDate(req.query.date ?? new Date().toISOString().slice(0, 10), 'Date');
+
+    const rows = await query<{
+      EmployeeId: string;
+      EmployeeCode: string;
+      FullName: string;
+      DepartmentName: string;
+      Designation: string;
+      PhotoUrl: string | null;
+      Status: string | null;
+      CheckInTime: string | null;
+      CheckOutTime: string | null;
+      Remarks: string | null;
+      AttendanceId: string | null;
+    }>(
+      `SELECT e."Id" AS "EmployeeId", e."EmployeeCode", e."FullName",
+              d."Name" AS "DepartmentName", e."Designation",
+              COALESCE(NULLIF(e."PhotoUrl", ''), u."PhotoUrl") AS "PhotoUrl",
+              a."Status", a."CheckInTime", a."CheckOutTime", a."Remarks",
+              a."Id" AS "AttendanceId"
+         FROM employees e
+         JOIN departments d ON d."Id" = e."DepartmentId"
+         LEFT JOIN app_users u ON u."Id" = e."UserId"
+         LEFT JOIN employee_attendance a
+                ON a."EmployeeId" = e."Id" AND a."AttendanceDate" = $2
+        WHERE e."SchoolId" = $1 AND e."Status" IN ('Active', 'OnLeave')
+        ORDER BY d."Name" ASC, e."FullName" ASC`,
+      [schoolId, dateStr],
+    );
+
+    res.json(
+      rows.map((r) => ({
+        employeeId: r.EmployeeId,
+        employeeCode: r.EmployeeCode,
+        fullName: r.FullName,
+        departmentName: r.DepartmentName,
+        designation: r.Designation,
+        photoUrl: r.PhotoUrl ?? null,
+        attendanceDate: dateStr,
+        status: r.Status ?? 'Present',
+        checkInTime: r.CheckInTime ?? '',
+        checkOutTime: r.CheckOutTime ?? '',
+        remarks: r.Remarks ?? '',
+        isMarked: Boolean(r.AttendanceId),
+      })),
+    );
+  }),
+);
+
+hrRouter.post(
+  '/attendance/batch',
+  requireRoles('admin', 'hr'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const actor = req.currentUser!;
+    const body = req.body ?? {};
+    const attendanceDate = assertIsoDate(body.attendanceDate, 'Attendance date');
+    const entries = Array.isArray(body.entries) ? body.entries : [];
+    if (entries.length === 0) {
+      throw new HttpError(400, 'No attendance entries provided.', 'EMPTY_ENTRIES');
+    }
+
+    const now = new Date();
+    const savedCount = await withTransaction(async (client) => {
+      let count = 0;
+      for (const raw of entries) {
+        const employeeId = String(raw?.employeeId ?? '').trim();
+        assertUuid(employeeId, 'employeeId');
+        const status = String(raw?.status ?? 'Present').trim();
+        if (!VALID_EMP_ATT_STATUS.has(status)) {
+          throw new HttpError(400, `Invalid attendance status '${status}'.`, 'INVALID_STATUS');
+        }
+        const checkInTime = String(raw?.checkInTime ?? '').trim().slice(0, 16);
+        const checkOutTime = String(raw?.checkOutTime ?? '').trim().slice(0, 16);
+        const remarks = String(raw?.remarks ?? '').trim().slice(0, 300);
+
+        const owns = await queryOne<{ Id: string }>(
+          'SELECT "Id" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2 LIMIT 1',
+          [employeeId, schoolId],
+          client,
+        );
+        if (!owns) {
+          throw new HttpError(404, 'Employee not found in this school.', 'NOT_FOUND');
+        }
+
+        await query(
+          `INSERT INTO employee_attendance (
+            "Id", "SchoolId", "EmployeeId", "AttendanceDate", "Status",
+            "CheckInTime", "CheckOutTime", "Remarks", "MarkedByUserId",
+            "CreatedAtUtc", "UpdatedAtUtc"
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)
+          ON CONFLICT ("EmployeeId", "AttendanceDate") DO UPDATE
+          SET "Status" = EXCLUDED."Status",
+              "CheckInTime" = EXCLUDED."CheckInTime",
+              "CheckOutTime" = EXCLUDED."CheckOutTime",
+              "Remarks" = EXCLUDED."Remarks",
+              "MarkedByUserId" = EXCLUDED."MarkedByUserId",
+              "UpdatedAtUtc" = EXCLUDED."UpdatedAtUtc"`,
+          [
+            crypto.randomUUID(),
+            schoolId,
+            employeeId,
+            attendanceDate,
+            status,
+            checkInTime,
+            checkOutTime,
+            remarks,
+            actor.userId,
+            now,
+          ],
+          client,
+        );
+        count += 1;
+      }
+      return count;
+    });
+
+    res.json({ savedCount });
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// HR Employee Documents
+// ---------------------------------------------------------------------------
+const DOC_JOINED_SELECT = `
+  SELECT doc."Id", doc."EmployeeId", e."EmployeeCode", e."FullName" AS "EmployeeName",
+         d."Name" AS "DepartmentName", doc."Title", doc."DocumentType",
+         doc."FileName", doc."MimeType", doc."FileSizeBytes",
+         COALESCE(u."FullName", 'System') AS "UploadedByName",
+         doc."UploadedAtUtc"
+    FROM employee_documents doc
+    JOIN employees e ON e."Id" = doc."EmployeeId"
+    JOIN departments d ON d."Id" = e."DepartmentId"
+    LEFT JOIN app_users u ON u."Id" = doc."UploadedByUserId"
+`;
+
+interface DocJoinedRow {
+  Id: string;
+  EmployeeId: string;
+  EmployeeCode: string;
+  EmployeeName: string;
+  DepartmentName: string;
+  Title: string;
+  DocumentType: string;
+  FileName: string;
+  MimeType: string;
+  FileSizeBytes: number;
+  UploadedByName: string;
+  UploadedAtUtc: Date | string;
+}
+
+function mapDocRow(r: DocJoinedRow) {
+  return {
+    id: r.Id,
+    employeeId: r.EmployeeId,
+    employeeCode: r.EmployeeCode,
+    employeeName: r.EmployeeName,
+    departmentName: r.DepartmentName,
+    title: r.Title,
+    documentType: r.DocumentType,
+    fileName: r.FileName,
+    mimeType: r.MimeType,
+    fileSizeBytes: Number(r.FileSizeBytes),
+    uploadedByName: r.UploadedByName,
+    uploadedAt:
+      r.UploadedAtUtc instanceof Date
+        ? r.UploadedAtUtc.toISOString()
+        : String(r.UploadedAtUtc),
+  };
+}
+
+hrRouter.get(
+  '/documents',
+  requireRoles('admin', 'hr'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const employeeId = String(req.query.employeeId ?? '').trim();
+    const params: unknown[] = [schoolId];
+    let where = `WHERE doc."SchoolId" = $1`;
+    if (employeeId) {
+      assertUuid(employeeId, 'employeeId');
+      params.push(employeeId);
+      where += ` AND doc."EmployeeId" = $${params.length}`;
+    }
+
+    const rows = await query<DocJoinedRow>(
+      `${DOC_JOINED_SELECT} ${where} ORDER BY doc."UploadedAtUtc" DESC`,
+      params,
+    );
+    res.json(rows.map(mapDocRow));
+  }),
+);
+
+hrRouter.get(
+  '/documents/:documentId/download',
+  requireRoles('admin', 'hr'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const documentId = String(req.params.documentId);
+    assertUuid(documentId, 'documentId');
+
+    const row = await queryOne<{
+      FileName: string;
+      MimeType: string;
+      FileDataUrl: string;
+    }>(
+      `SELECT "FileName", "MimeType", "FileDataUrl"
+         FROM employee_documents
+        WHERE "Id" = $1 AND "SchoolId" = $2
+        LIMIT 1`,
+      [documentId, schoolId],
+    );
+    if (!row) {
+      throw new HttpError(404, 'Document not found.', 'NOT_FOUND');
+    }
+    res.json({
+      fileName: row.FileName,
+      mimeType: row.MimeType,
+      fileDataUrl: row.FileDataUrl,
+    });
+  }),
+);
+
+hrRouter.post(
+  '/documents',
+  requireRoles('admin', 'hr'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const actor = req.currentUser!;
+    const body = req.body ?? {};
+    const employeeId = String(body.employeeId ?? '').trim();
+    assertUuid(employeeId, 'employeeId');
+    const title = String(body.title ?? '').trim().slice(0, 160);
+    const documentType = String(body.documentType ?? 'Other').trim();
+    const fileName = String(body.fileName ?? '').trim().slice(0, 200);
+    const mimeType = String(body.mimeType ?? '').trim().toLowerCase();
+    const fileDataUrl = String(body.fileDataUrl ?? '').trim();
+
+    if (!title) {
+      throw new HttpError(400, 'Document title is required.', 'VALIDATION_ERROR');
+    }
+    if (!VALID_DOC_TYPES.has(documentType)) {
+      throw new HttpError(400, 'Invalid document type.', 'INVALID_TYPE');
+    }
+    if (!fileName) {
+      throw new HttpError(400, 'File name is required.', 'VALIDATION_ERROR');
+    }
+    if (!ALLOWED_DOC_MIMES.has(mimeType)) {
+      throw new HttpError(
+        400,
+        'Unsupported file type. Allowed: PDF, PNG, JPG, JPEG, WEBP, DOC, DOCX.',
+        'INVALID_MIME',
+      );
+    }
+    if (!fileDataUrl.startsWith(`data:${mimeType};base64,`) && !fileDataUrl.startsWith('data:')) {
+      throw new HttpError(400, 'Invalid file data encoding.', 'INVALID_FILE');
+    }
+    const commaIdx = fileDataUrl.indexOf(',');
+    if (commaIdx === -1) {
+      throw new HttpError(400, 'Malformed base64 data URL.', 'INVALID_FILE');
+    }
+    const base64Part = fileDataUrl.slice(commaIdx + 1);
+    const actualBytes = Math.floor((base64Part.length * 3) / 4);
+    if (actualBytes <= 0 || actualBytes > MAX_DOC_BYTES) {
+      throw new HttpError(
+        400,
+        'File size must be between 1 byte and 3 MB.',
+        'FILE_TOO_LARGE',
+      );
+    }
+
+    const emp = await queryOne<{ Id: string }>(
+      'SELECT "Id" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2 LIMIT 1',
+      [employeeId, schoolId],
+    );
+    if (!emp) {
+      throw new HttpError(404, 'Employee not found in this school.', 'NOT_FOUND');
+    }
+
+    const id = crypto.randomUUID();
+    const now = new Date();
+    await query(
+      `INSERT INTO employee_documents (
+        "Id", "SchoolId", "EmployeeId", "Title", "DocumentType",
+        "FileName", "MimeType", "FileSizeBytes", "FileDataUrl",
+        "UploadedByUserId", "UploadedAtUtc"
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [
+        id,
+        schoolId,
+        employeeId,
+        title,
+        documentType,
+        fileName,
+        mimeType,
+        actualBytes,
+        fileDataUrl,
+        actor.userId,
+        now,
+      ],
+    );
+
+    const created = await queryOne<DocJoinedRow>(
+      `${DOC_JOINED_SELECT} WHERE doc."Id" = $1 LIMIT 1`,
+      [id],
+    );
+    res.status(201).json(created ? mapDocRow(created) : { id });
+  }),
+);
+
+hrRouter.delete(
+  '/documents/:documentId',
+  requireRoles('admin', 'hr'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const documentId = String(req.params.documentId);
+    assertUuid(documentId, 'documentId');
+
+    const deleted = await queryOne<{ Id: string }>(
+      'DELETE FROM employee_documents WHERE "Id" = $1 AND "SchoolId" = $2 RETURNING "Id"',
+      [documentId, schoolId],
+    );
+    if (!deleted) {
+      throw new HttpError(404, 'Document not found.', 'NOT_FOUND');
+    }
+    res.json({ deleted: true, id: documentId });
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// HR Payroll Management
+// ---------------------------------------------------------------------------
+const PAYROLL_JOINED_SELECT = `
+  SELECT pr."Id", pr."EmployeeId", e."EmployeeCode", e."FullName",
+         d."Name" AS "DepartmentName", e."Designation",
+         COALESCE(NULLIF(e."PhotoUrl", ''), u."PhotoUrl") AS "PhotoUrl",
+         pr."PayrollMonth", pr."WorkingDays", pr."PresentDays",
+         pr."AbsentDays", pr."LeaveDays",
+         pr."BaseSalary", pr."AllowanceAmount", pr."DeductionAmount", pr."NetSalary",
+         pr."Status", pr."Remarks", pr."PaidAtUtc"
+    FROM payroll_records pr
+    JOIN employees e ON e."Id" = pr."EmployeeId"
+    JOIN departments d ON d."Id" = e."DepartmentId"
+    LEFT JOIN app_users u ON u."Id" = e."UserId"
+`;
+
+interface PayrollJoinedRow {
+  Id: string;
+  EmployeeId: string;
+  EmployeeCode: string;
+  FullName: string;
+  DepartmentName: string;
+  Designation: string;
+  PhotoUrl: string | null;
+  PayrollMonth: string;
+  WorkingDays: number;
+  PresentDays: string;
+  AbsentDays: string;
+  LeaveDays: string;
+  BaseSalary: string;
+  AllowanceAmount: string;
+  DeductionAmount: string;
+  NetSalary: string;
+  Status: string;
+  Remarks: string;
+  PaidAtUtc: Date | string | null;
+}
+
+function mapPayrollRow(r: PayrollJoinedRow) {
+  return {
+    id: r.Id,
+    employeeId: r.EmployeeId,
+    employeeCode: r.EmployeeCode,
+    fullName: r.FullName,
+    departmentName: r.DepartmentName,
+    designation: r.Designation,
+    photoUrl: r.PhotoUrl ?? null,
+    payrollMonth: r.PayrollMonth,
+    workingDays: Number(r.WorkingDays),
+    presentDays: Number(r.PresentDays),
+    absentDays: Number(r.AbsentDays),
+    leaveDays: Number(r.LeaveDays),
+    baseSalary: Number(r.BaseSalary),
+    allowanceAmount: Number(r.AllowanceAmount),
+    deductionAmount: Number(r.DeductionAmount),
+    netSalary: Number(r.NetSalary),
+    status: r.Status,
+    remarks: r.Remarks ?? '',
+    paidAt: r.PaidAtUtc
+      ? r.PaidAtUtc instanceof Date
+        ? r.PaidAtUtc.toISOString()
+        : String(r.PaidAtUtc)
+      : null,
+  };
+}
+
+hrRouter.get(
+  '/payroll',
+  requireRoles('admin', 'hr', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const month = assertYearMonth(
+      req.query.month ?? new Date().toISOString().slice(0, 7),
+      'Payroll month',
+    );
+    const rows = await query<PayrollJoinedRow>(
+      `${PAYROLL_JOINED_SELECT}
+        WHERE pr."SchoolId" = $1 AND pr."PayrollMonth" = $2
+        ORDER BY d."Name" ASC, e."FullName" ASC`,
+      [schoolId, month],
+    );
+    res.json(rows.map(mapPayrollRow));
+  }),
+);
+
+hrRouter.post(
+  '/payroll/generate',
+  requireRoles('admin', 'hr'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const actor = req.currentUser!;
+    const body = req.body ?? {};
+    const month = assertYearMonth(body.month ?? new Date().toISOString().slice(0, 7), 'Payroll month');
+    const workingDays = Math.min(31, Math.max(1, Math.round(Number(body.workingDays) || 26)));
+
+    const now = new Date();
+    const generatedCount = await withTransaction(async (client) => {
+      const employees = await query<{ Id: string; BaseSalary: string }>(
+        `SELECT "Id", COALESCE("BaseSalary", 0)::text AS "BaseSalary"
+           FROM employees
+          WHERE "SchoolId" = $1 AND "Status" IN ('Active', 'OnLeave')`,
+        [schoolId],
+        client,
+      );
+
+      const attRows = await query<{
+        EmployeeId: string;
+        PresentCount: string;
+        HalfDayCount: string;
+        AbsentCount: string;
+        LeaveCount: string;
+      }>(
+        `SELECT "EmployeeId",
+                COUNT(*) FILTER (WHERE "Status" IN ('Present', 'Late'))::text AS "PresentCount",
+                COUNT(*) FILTER (WHERE "Status" = 'HalfDay')::text AS "HalfDayCount",
+                COUNT(*) FILTER (WHERE "Status" = 'Absent')::text AS "AbsentCount",
+                COUNT(*) FILTER (WHERE "Status" = 'OnLeave')::text AS "LeaveCount"
+           FROM employee_attendance
+          WHERE "SchoolId" = $1 AND TO_CHAR("AttendanceDate", 'YYYY-MM') = $2
+          GROUP BY "EmployeeId"`,
+        [schoolId, month],
+        client,
+      );
+      const attMap = new Map(attRows.map((a) => [a.EmployeeId, a]));
+
+      let count = 0;
+      for (const emp of employees) {
+        const existing = await queryOne<{ Id: string; Status: string; AllowanceAmount: string }>(
+          `SELECT "Id", "Status", "AllowanceAmount"::text AS "AllowanceAmount"
+             FROM payroll_records
+            WHERE "EmployeeId" = $1 AND "PayrollMonth" = $2
+            LIMIT 1`,
+          [emp.Id, month],
+          client,
+        );
+        if (existing && existing.Status !== 'Draft') {
+          continue;
+        }
+
+        const att = attMap.get(emp.Id);
+        const presentDays = roundMoney(
+          Number(att?.PresentCount ?? 0) + Number(att?.HalfDayCount ?? 0) * 0.5,
+        );
+        const absentDays = roundMoney(Number(att?.AbsentCount ?? 0));
+        const leaveDays = roundMoney(Number(att?.LeaveCount ?? 0));
+        const baseSalary = roundMoney(Number(emp.BaseSalary ?? 0));
+        const allowance = roundMoney(existing ? Number(existing.AllowanceAmount ?? 0) : 0);
+        const dailyRate = workingDays > 0 ? baseSalary / workingDays : 0;
+        const deduction = roundMoney(absentDays * dailyRate);
+        const netSalary = roundMoney(Math.max(0, baseSalary + allowance - deduction));
+
+        if (!existing) {
+          await query(
+            `INSERT INTO payroll_records (
+              "Id", "SchoolId", "EmployeeId", "PayrollMonth",
+              "WorkingDays", "PresentDays", "AbsentDays", "LeaveDays",
+              "BaseSalary", "AllowanceAmount", "DeductionAmount", "NetSalary",
+              "Status", "Remarks", "PreparedByUserId", "CreatedAtUtc", "UpdatedAtUtc"
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'Draft','',$13,$14,$14)`,
+            [
+              crypto.randomUUID(),
+              schoolId,
+              emp.Id,
+              month,
+              workingDays,
+              presentDays,
+              absentDays,
+              leaveDays,
+              baseSalary,
+              allowance,
+              deduction,
+              netSalary,
+              actor.userId,
+              now,
+            ],
+            client,
+          );
+        } else {
+          await query(
+            `UPDATE payroll_records
+                SET "WorkingDays" = $1, "PresentDays" = $2, "AbsentDays" = $3, "LeaveDays" = $4,
+                    "BaseSalary" = $5, "DeductionAmount" = $6, "NetSalary" = $7, "UpdatedAtUtc" = $8
+              WHERE "Id" = $9`,
+            [
+              workingDays,
+              presentDays,
+              absentDays,
+              leaveDays,
+              baseSalary,
+              deduction,
+              netSalary,
+              now,
+              existing.Id,
+            ],
+            client,
+          );
+        }
+        count += 1;
+      }
+      return count;
+    });
+
+    res.json({ generatedCount, month });
+  }),
+);
+
+hrRouter.put(
+  '/payroll/:payrollId',
+  requireRoles('admin', 'hr', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const payrollId = String(req.params.payrollId);
+    assertUuid(payrollId, 'payrollId');
+    const body = req.body ?? {};
+
+    const existing = await queryOne<{ Id: string; EmployeeId: string; Status: string }>(
+      'SELECT "Id", "EmployeeId", "Status" FROM payroll_records WHERE "Id" = $1 AND "SchoolId" = $2 LIMIT 1',
+      [payrollId, schoolId],
+    );
+    if (!existing) {
+      throw new HttpError(404, 'Payroll record not found.', 'NOT_FOUND');
+    }
+
+    const workingDays = Math.min(31, Math.max(1, Math.round(Number(body.workingDays) || 26)));
+    const baseSalary = Math.max(0, roundMoney(Number(body.baseSalary) || 0));
+    const allowanceAmount = Math.max(0, roundMoney(Number(body.allowanceAmount) || 0));
+    const deductionAmount = Math.max(0, roundMoney(Number(body.deductionAmount) || 0));
+    const netSalary = Math.max(0, roundMoney(baseSalary + allowanceAmount - deductionAmount));
+    const remarks = String(body.remarks ?? '').trim().slice(0, 400);
+    const nextStatus =
+      body.status && VALID_PAYROLL_STATUS.has(String(body.status))
+        ? String(body.status)
+        : existing.Status;
+    const now = new Date();
+    const paidAt = nextStatus === 'Paid' ? now : null;
+
+    await withTransaction(async (client) => {
+      await query(
+        `UPDATE payroll_records
+            SET "WorkingDays" = $1, "BaseSalary" = $2, "AllowanceAmount" = $3,
+                "DeductionAmount" = $4, "NetSalary" = $5, "Remarks" = $6,
+                "Status" = $7,
+                "PaidAtUtc" = CASE WHEN $7 = 'Paid' THEN COALESCE("PaidAtUtc", $8) ELSE NULL END,
+                "UpdatedAtUtc" = $9
+          WHERE "Id" = $10 AND "SchoolId" = $11`,
+        [
+          workingDays,
+          baseSalary,
+          allowanceAmount,
+          deductionAmount,
+          netSalary,
+          remarks,
+          nextStatus,
+          paidAt,
+          now,
+          payrollId,
+          schoolId,
+        ],
+        client,
+      );
+
+      if (baseSalary > 0 && (req.currentUser?.role === 'admin' || req.currentUser?.role === 'hr')) {
+        await query(
+          `UPDATE employees SET "BaseSalary" = $1, "UpdatedAtUtc" = $2 WHERE "Id" = $3 AND "SchoolId" = $4`,
+          [baseSalary, now, existing.EmployeeId, schoolId],
+          client,
+        );
+      }
+    });
+
+    const updated = await queryOne<PayrollJoinedRow>(
+      `${PAYROLL_JOINED_SELECT} WHERE pr."Id" = $1 LIMIT 1`,
+      [payrollId],
+    );
+    res.json(updated ? mapPayrollRow(updated) : { id: payrollId });
+  }),
+);
+
+hrRouter.patch(
+  '/payroll/:payrollId/status',
+  requireRoles('admin', 'hr', 'accountant'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const payrollId = String(req.params.payrollId);
+    assertUuid(payrollId, 'payrollId');
+    const status = String(req.body?.status ?? '').trim();
+    if (!VALID_PAYROLL_STATUS.has(status)) {
+      throw new HttpError(400, 'Invalid payroll status.', 'INVALID_STATUS');
+    }
+
+    const existing = await queryOne<{ Id: string }>(
+      'SELECT "Id" FROM payroll_records WHERE "Id" = $1 AND "SchoolId" = $2 LIMIT 1',
+      [payrollId, schoolId],
+    );
+    if (!existing) {
+      throw new HttpError(404, 'Payroll record not found.', 'NOT_FOUND');
+    }
+
+    const now = new Date();
+    await query(
+      `UPDATE payroll_records
+          SET "Status" = $1,
+              "PaidAtUtc" = CASE WHEN $1 = 'Paid' THEN COALESCE("PaidAtUtc", $2) ELSE NULL END,
+              "UpdatedAtUtc" = $2
+        WHERE "Id" = $3 AND "SchoolId" = $4`,
+      [status, now, payrollId, schoolId],
+    );
+
+    const updated = await queryOne<PayrollJoinedRow>(
+      `${PAYROLL_JOINED_SELECT} WHERE pr."Id" = $1 LIMIT 1`,
+      [payrollId],
+    );
+    res.json(updated ? mapPayrollRow(updated) : { id: payrollId, status });
+  }),
+);
+
+hrRouter.delete(
+  '/payroll/:payrollId',
+  requireRoles('admin', 'hr'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const payrollId = String(req.params.payrollId);
+    assertUuid(payrollId, 'payrollId');
+
+    const deleted = await queryOne<{ Id: string }>(
+      'DELETE FROM payroll_records WHERE "Id" = $1 AND "SchoolId" = $2 RETURNING "Id"',
+      [payrollId, schoolId],
+    );
+    if (!deleted) {
+      throw new HttpError(404, 'Payroll record not found.', 'NOT_FOUND');
+    }
+    res.json({ deleted: true, id: payrollId });
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// HR Reports Summary (live DB aggregates)
+// ---------------------------------------------------------------------------
+hrRouter.get(
+  '/reports/summary',
+  requireRoles('admin', 'hr'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const month = assertYearMonth(
+      req.query.month ?? new Date().toISOString().slice(0, 7),
+      'Report month',
+    );
+
+    const [headcountRow, deptRows, attRow, leaveRow, payrollRow, docRow] = await Promise.all([
+      queryOne<{
+        total: string;
+        active: string;
+        onLeave: string;
+        resigned: string;
+        terminated: string;
+        fullTime: string;
+        partTime: string;
+        contract: string;
+      }>(
+        `SELECT
+           COUNT(*)::text AS total,
+           COUNT(*) FILTER (WHERE "Status" = 'Active')::text AS active,
+           COUNT(*) FILTER (WHERE "Status" = 'OnLeave')::text AS "onLeave",
+           COUNT(*) FILTER (WHERE "Status" = 'Resigned')::text AS resigned,
+           COUNT(*) FILTER (WHERE "Status" = 'Terminated')::text AS terminated,
+           COUNT(*) FILTER (WHERE "EmploymentType" = 'FullTime')::text AS "fullTime",
+           COUNT(*) FILTER (WHERE "EmploymentType" = 'PartTime')::text AS "partTime",
+           COUNT(*) FILTER (WHERE "EmploymentType" = 'Contract')::text AS contract
+         FROM employees WHERE "SchoolId" = $1`,
+        [schoolId],
+      ),
+      query<{ DepartmentName: string; Total: string; Active: string }>(
+        `SELECT d."Name" AS "DepartmentName",
+                COUNT(e."Id")::text AS "Total",
+                COUNT(e."Id") FILTER (WHERE e."Status" = 'Active')::text AS "Active"
+           FROM departments d
+           LEFT JOIN employees e ON e."DepartmentId" = d."Id"
+          WHERE d."SchoolId" = $1
+          GROUP BY d."Id", d."Name"
+          ORDER BY COUNT(e."Id") DESC, d."Name" ASC`,
+        [schoolId],
+      ),
+      queryOne<{
+        totalLogs: string;
+        presentCount: string;
+        absentCount: string;
+        lateCount: string;
+        halfDayCount: string;
+        onLeaveCount: string;
+      }>(
+        `SELECT
+           COUNT(*)::text AS "totalLogs",
+           COUNT(*) FILTER (WHERE "Status" = 'Present')::text AS "presentCount",
+           COUNT(*) FILTER (WHERE "Status" = 'Absent')::text AS "absentCount",
+           COUNT(*) FILTER (WHERE "Status" = 'Late')::text AS "lateCount",
+           COUNT(*) FILTER (WHERE "Status" = 'HalfDay')::text AS "halfDayCount",
+           COUNT(*) FILTER (WHERE "Status" = 'OnLeave')::text AS "onLeaveCount"
+         FROM employee_attendance
+        WHERE "SchoolId" = $1 AND TO_CHAR("AttendanceDate", 'YYYY-MM') = $2`,
+        [schoolId, month],
+      ),
+      queryOne<{
+        pending: string;
+        approved: string;
+        rejected: string;
+        staffLeaves: string;
+        studentLeaves: string;
+      }>(
+        `SELECT
+           COUNT(*) FILTER (WHERE "Status" = 'Pending')::text AS pending,
+           COUNT(*) FILTER (WHERE "Status" = 'Approved')::text AS approved,
+           COUNT(*) FILTER (WHERE "Status" = 'Rejected')::text AS rejected,
+           COUNT(*) FILTER (WHERE "Scope" = 'Staff')::text AS "staffLeaves",
+           COUNT(*) FILTER (WHERE "Scope" = 'Student')::text AS "studentLeaves"
+         FROM leave_requests WHERE "SchoolId" = $1`,
+        [schoolId],
+      ),
+      queryOne<{
+        recordCount: string;
+        draftCount: string;
+        submittedCount: string;
+        paidCount: string;
+        totalBase: string;
+        totalAllowances: string;
+        totalDeductions: string;
+        totalNet: string;
+      }>(
+        `SELECT
+           COUNT(*)::text AS "recordCount",
+           COUNT(*) FILTER (WHERE "Status" = 'Draft')::text AS "draftCount",
+           COUNT(*) FILTER (WHERE "Status" = 'SubmittedToAccounts')::text AS "submittedCount",
+           COUNT(*) FILTER (WHERE "Status" = 'Paid')::text AS "paidCount",
+           COALESCE(SUM("BaseSalary"), 0)::text AS "totalBase",
+           COALESCE(SUM("AllowanceAmount"), 0)::text AS "totalAllowances",
+           COALESCE(SUM("DeductionAmount"), 0)::text AS "totalDeductions",
+           COALESCE(SUM("NetSalary"), 0)::text AS "totalNet"
+         FROM payroll_records
+        WHERE "SchoolId" = $1 AND "PayrollMonth" = $2`,
+        [schoolId, month],
+      ),
+      queryOne<{ count: string }>(
+        'SELECT COUNT(*)::text AS count FROM employee_documents WHERE "SchoolId" = $1',
+        [schoolId],
+      ),
+    ]);
+
+    const totalLogs = Number(attRow?.totalLogs ?? 0);
+    const presentCount = Number(attRow?.presentCount ?? 0);
+    const lateCount = Number(attRow?.lateCount ?? 0);
+    const halfDayCount = Number(attRow?.halfDayCount ?? 0);
+    const attendanceRate =
+      totalLogs > 0
+        ? Math.round(((presentCount + lateCount + halfDayCount * 0.5) / totalLogs) * 1000) / 10
+        : 0;
+
+    res.json({
+      month,
+      headcount: {
+        total: Number(headcountRow?.total ?? 0),
+        active: Number(headcountRow?.active ?? 0),
+        onLeave: Number(headcountRow?.onLeave ?? 0),
+        resigned: Number(headcountRow?.resigned ?? 0),
+        terminated: Number(headcountRow?.terminated ?? 0),
+        fullTime: Number(headcountRow?.fullTime ?? 0),
+        partTime: Number(headcountRow?.partTime ?? 0),
+        contract: Number(headcountRow?.contract ?? 0),
+      },
+      departments: deptRows.map((d) => ({
+        departmentName: d.DepartmentName,
+        total: Number(d.Total),
+        active: Number(d.Active),
+      })),
+      attendance: {
+        totalLogs,
+        presentCount,
+        absentCount: Number(attRow?.absentCount ?? 0),
+        lateCount,
+        halfDayCount,
+        onLeaveCount: Number(attRow?.onLeaveCount ?? 0),
+        attendanceRate,
+      },
+      leaves: {
+        pending: Number(leaveRow?.pending ?? 0),
+        approved: Number(leaveRow?.approved ?? 0),
+        rejected: Number(leaveRow?.rejected ?? 0),
+        staffLeaves: Number(leaveRow?.staffLeaves ?? 0),
+        studentLeaves: Number(leaveRow?.studentLeaves ?? 0),
+      },
+      payroll: {
+        recordCount: Number(payrollRow?.recordCount ?? 0),
+        draftCount: Number(payrollRow?.draftCount ?? 0),
+        submittedCount: Number(payrollRow?.submittedCount ?? 0),
+        paidCount: Number(payrollRow?.paidCount ?? 0),
+        totalBase: Number(payrollRow?.totalBase ?? 0),
+        totalAllowances: Number(payrollRow?.totalAllowances ?? 0),
+        totalDeductions: Number(payrollRow?.totalDeductions ?? 0),
+        totalNet: Number(payrollRow?.totalNet ?? 0),
+      },
+      documentCount: Number(docRow?.count ?? 0),
+    });
+  }),
+);
+
 // School Notices
 export const noticesRouter = Router();
 noticesRouter.use(requireAuth);
