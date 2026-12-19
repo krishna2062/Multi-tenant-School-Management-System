@@ -30,7 +30,7 @@ export function ProfileDropdown({
   }, [open]);
 
   const profileRoute =
-    user.role === 'admin' ? '/admin/settings' : `/${user.role}/profile`;
+    user.role === 'exam_section' ? '/exam/profile' : `/${user.role}/profile`;
 
   return (
     <div ref={ref} className="relative">

@@ -2269,6 +2269,12 @@ hrRouter.get(
     } else if (actor.role === 'teacher') {
       params.push(actor.userId);
       conditions.push(`(l."Scope" = 'Student' OR l."RequesterUserId" = $${params.length})`);
+    } else if (actor.role === 'accountant' || actor.role === 'exam_section') {
+      // Non-HR staff roles may only view their own submitted leave requests.
+      params.push(actor.userId);
+      conditions.push(`l."RequesterUserId" = $${params.length}`);
+    } else if (actor.role !== 'admin' && actor.role !== 'hr') {
+      throw new HttpError(403, 'You do not have permission to view leave requests.', 'FORBIDDEN');
     }
 
     if (scope && ['Student', 'Staff'].includes(scope)) {
@@ -2279,7 +2285,8 @@ hrRouter.get(
       params.push(status);
       conditions.push(`l."Status" = $${params.length}`);
     }
-    if (studentIdFilter && /^[0-9a-f-]{36}$/i.test(studentIdFilter)) {
+    if (studentIdFilter) {
+      assertUuid(studentIdFilter, 'studentId');
       params.push(studentIdFilter);
       conditions.push(`l."StudentId" = $${params.length}`);
     }
@@ -2301,13 +2308,22 @@ hrRouter.post(
     const schoolId = requireSchoolId(req);
     const actor = req.currentUser!;
     const scope = actor.role === 'student' || actor.role === 'parent' ? 'Student' : 'Staff';
-    const leaveType = String(req.body?.leaveType ?? '').trim();
+    const leaveType = String(req.body?.leaveType ?? '').trim().slice(0, 64);
     const fromDate = String(req.body?.fromDate ?? '').trim();
     const toDate = String(req.body?.toDate ?? '').trim();
     const reason = String(req.body?.reason ?? '').trim();
 
     if (!leaveType || !fromDate || !toDate || !reason) {
       throw new HttpError(400, 'Leave type, dates, and reason are required.', 'VALIDATION_ERROR');
+    }
+    if (reason.length > 2000) {
+      throw new HttpError(400, 'Leave reason must not exceed 2000 characters.', 'VALIDATION_ERROR');
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+      throw new HttpError(400, 'Dates must use YYYY-MM-DD format.', 'INVALID_DATE');
+    }
+    if (fromDate > toDate) {
+      throw new HttpError(400, 'End date cannot be earlier than start date.', 'INVALID_DATE_RANGE');
     }
 
     let studentId: string | null = null;
@@ -2319,7 +2335,8 @@ hrRouter.post(
       studentId = ownStu?.Id ?? null;
     } else if (actor.role === 'parent') {
       const requestedId = String(req.body?.studentId ?? '').trim();
-      if (requestedId && /^[0-9a-f-]{36}$/i.test(requestedId)) {
+      if (requestedId) {
+        assertUuid(requestedId, 'studentId');
         const link = await queryOne<{ StudentId: string }>(
           `SELECT sp."StudentId"
              FROM student_parents sp
@@ -2333,8 +2350,12 @@ hrRouter.post(
         }
         studentId = link.StudentId;
       }
-    } else if (req.body?.studentId && /^[0-9a-f-]{36}$/i.test(String(req.body.studentId))) {
-      const targetStudentId = String(req.body.studentId);
+    } else if (
+      ['admin', 'hr', 'teacher'].includes(actor.role) &&
+      req.body?.studentId
+    ) {
+      const targetStudentId = String(req.body.studentId).trim();
+      assertUuid(targetStudentId, 'studentId');
       const validStudent = await queryOne<{ Id: string }>(
         'SELECT "Id" FROM students WHERE "Id" = $1 AND "SchoolId" = $2 LIMIT 1',
         [targetStudentId, schoolId],

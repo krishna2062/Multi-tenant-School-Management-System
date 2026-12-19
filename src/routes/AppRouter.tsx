@@ -141,6 +141,7 @@ export function AppRouter() {
         <Route path="/admin/reports" element={<AdminReportsPage />} />
         <Route path="/admin/users" element={<UsersRolesPage />} />
         <Route path="/admin/settings" element={<SchoolSettingsPage />} />
+        <Route path="/admin/profile" element={<ProfileSettingsPage />} />
       </Route>
 
       {/* Teacher Portal */}

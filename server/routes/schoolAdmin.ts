@@ -10,6 +10,7 @@ import {
   type DbUserJoinedRow,
   hashPassword,
   HttpError,
+  invalidateUserAuthCache,
   mapUserProfile,
   parseRoleKey,
   requireAuth,
@@ -305,6 +306,7 @@ usersRouter.put(
       );
     });
 
+    invalidateUserAuthCache(userId);
     res.json(
       mapUserProfile({
         ...existing,
@@ -372,6 +374,7 @@ usersRouter.delete(
       );
     });
 
+    invalidateUserAuthCache(userId);
     res.status(204).send();
   }),
 );
@@ -434,6 +437,7 @@ usersRouter.patch(
       );
     });
 
+    invalidateUserAuthCache(userId);
     res.status(204).send();
   }),
 );
@@ -494,6 +498,7 @@ usersRouter.patch(
       );
     });
 
+    invalidateUserAuthCache(userId);
     res.status(204).send();
   }),
 );
@@ -702,6 +707,19 @@ dashboardRouter.get(
   '/:role/summary',
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const requestedRole = String(req.params.role ?? '').trim().toLowerCase();
+    const validDashboardRoles = new Set([
+      'admin',
+      'teacher',
+      'student',
+      'parent',
+      'hr',
+      'accountant',
+      'exam_section',
+    ]);
+    if (!validDashboardRoles.has(requestedRole)) {
+      throw new HttpError(400, 'Invalid dashboard role requested.', 'INVALID_ROLE');
+    }
+
     const actor = req.currentUser!;
     if (actor.role !== requestedRole && actor.role !== 'admin') {
       throw new HttpError(
@@ -717,61 +735,139 @@ dashboardRouter.get(
     const monthStartStr = `${todayStr.slice(0, 7)}-01`;
     const monthStartUtc = new Date(`${monthStartStr}T00:00:00.000Z`);
 
-    const metricsRow = await queryOne<{
-      totalStudents: string;
-      totalTeachers: string;
-      totalEmployees: string;
-      totalClasses: string;
-      pendingLeavesCount: string;
-      todayAttTotal: string;
-      todayAttPresent: string;
-      monthlyFeeCollection: string;
-      outstandingFeesTotal: string;
-      monthlyExpensesTotal: string;
-    }>(
-      `SELECT
-        (SELECT COUNT(*) FROM students WHERE "SchoolId" = $1 AND "Status" = 'Active')::text AS "totalStudents",
-        (SELECT COUNT(*) FROM app_users WHERE "SchoolId" = $1 AND "Role" = 'Teacher' AND "IsActive" = true)::text AS "totalTeachers",
-        (SELECT COUNT(*) FROM employees WHERE "SchoolId" = $1 AND "Status" = 'Active')::text AS "totalEmployees",
-        (SELECT COUNT(*) FROM class_rooms WHERE "SchoolId" = $1)::text AS "totalClasses",
-        (SELECT COUNT(*) FROM leave_requests WHERE "SchoolId" = $1 AND "Status" = 'Pending')::text AS "pendingLeavesCount",
-        (SELECT COUNT(*) FROM attendance_records WHERE "SchoolId" = $1 AND "AttendanceDate" = $2::date)::text AS "todayAttTotal",
-        (SELECT COUNT(*) FROM attendance_records WHERE "SchoolId" = $1 AND "AttendanceDate" = $2::date AND "Status" IN ('Present','Late'))::text AS "todayAttPresent",
-        COALESCE((SELECT SUM("Amount") FROM payment_records WHERE "SchoolId" = $1 AND "IsReversed" = false AND "PaidAtUtc" >= $3), 0)::text AS "monthlyFeeCollection",
-        COALESCE((SELECT SUM("BalanceAmount") FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" <> 'Void'), 0)::text AS "outstandingFeesTotal",
-        COALESCE((SELECT SUM("Amount") FROM expense_records WHERE "SchoolId" = $1 AND "ExpenseDate" >= $4::date), 0)::text AS "monthlyExpensesTotal"`,
-      [schoolId, todayStr, monthStartUtc, monthStartStr],
-    );
+    const allowFinance = requestedRole === 'admin' || requestedRole === 'accountant';
+    const allowStaff = requestedRole === 'admin' || requestedRole === 'hr';
+    const allowStudentCounts =
+      requestedRole === 'admin' ||
+      requestedRole === 'accountant' ||
+      requestedRole === 'teacher' ||
+      requestedRole === 'exam_section';
+    const allowAttendance =
+      requestedRole === 'admin' || requestedRole === 'hr' || requestedRole === 'teacher';
+    const allowPendingLeaves =
+      requestedRole === 'admin' || requestedRole === 'hr' || requestedRole === 'teacher';
 
-    const attTotal = Number(metricsRow?.todayAttTotal ?? 0);
-    const attPresent = Number(metricsRow?.todayAttPresent ?? 0);
-    const todayAttendancePercent =
-      attTotal > 0 ? Math.round((attPresent * 1000) / attTotal) / 10 : null;
-
+    let totalStudents: number | null = null;
+    let totalTeachers: number | null = null;
+    let totalEmployees: number | null = null;
+    let totalClasses: number | null = null;
+    let todayAttendancePercent: number | null = null;
+    let pendingLeavesCount: number | null = null;
+    let monthlyFeeCollection: number | null = null;
+    let outstandingFeesTotal: number | null = null;
+    let monthlyExpensesTotal: number | null = null;
+    let assignedClassesCount: number | null = null;
     let linkedChildrenCount: number | null = null;
+
+    if (allowStudentCounts || allowStaff || allowAttendance || allowPendingLeaves || allowFinance) {
+      const metricsRow = await queryOne<{
+        totalStudents: string;
+        totalTeachers: string;
+        totalEmployees: string;
+        totalClasses: string;
+        pendingLeavesCount: string;
+        todayAttTotal: string;
+        todayAttPresent: string;
+        monthlyFeeCollection: string;
+        outstandingFeesTotal: string;
+        monthlyExpensesTotal: string;
+      }>(
+        `SELECT
+          CASE WHEN $5::boolean THEN (SELECT COUNT(*) FROM students WHERE "SchoolId" = $1 AND "Status" = 'Active') ELSE 0 END::text AS "totalStudents",
+          CASE WHEN $6::boolean THEN (SELECT COUNT(*) FROM app_users WHERE "SchoolId" = $1 AND "Role" = 'Teacher' AND "IsActive" = true) ELSE 0 END::text AS "totalTeachers",
+          CASE WHEN $6::boolean THEN (SELECT COUNT(*) FROM employees WHERE "SchoolId" = $1 AND "Status" = 'Active') ELSE 0 END::text AS "totalEmployees",
+          CASE WHEN $5::boolean THEN (SELECT COUNT(*) FROM class_rooms WHERE "SchoolId" = $1) ELSE 0 END::text AS "totalClasses",
+          CASE WHEN $7::boolean THEN (
+            SELECT COUNT(*) FROM leave_requests
+             WHERE "SchoolId" = $1 AND "Status" = 'Pending'
+               AND ($8::boolean = false OR "Scope" = 'Student')
+          ) ELSE 0 END::text AS "pendingLeavesCount",
+          CASE WHEN $9::boolean THEN (SELECT COUNT(*) FROM attendance_records WHERE "SchoolId" = $1 AND "AttendanceDate" = $2::date) ELSE 0 END::text AS "todayAttTotal",
+          CASE WHEN $9::boolean THEN (SELECT COUNT(*) FROM attendance_records WHERE "SchoolId" = $1 AND "AttendanceDate" = $2::date AND "Status" IN ('Present','Late')) ELSE 0 END::text AS "todayAttPresent",
+          CASE WHEN $10::boolean THEN COALESCE((SELECT SUM("Amount") FROM payment_records WHERE "SchoolId" = $1 AND "IsReversed" = false AND "PaidAtUtc" >= $3), 0) ELSE 0 END::text AS "monthlyFeeCollection",
+          CASE WHEN $10::boolean THEN COALESCE((SELECT SUM("BalanceAmount") FROM student_fee_invoices WHERE "SchoolId" = $1 AND "Status" <> 'Void'), 0) ELSE 0 END::text AS "outstandingFeesTotal",
+          CASE WHEN $10::boolean THEN COALESCE((SELECT SUM("Amount") FROM expense_records WHERE "SchoolId" = $1 AND "ExpenseDate" >= $4::date), 0) ELSE 0 END::text AS "monthlyExpensesTotal"`,
+        [
+          schoolId,
+          todayStr,
+          monthStartUtc,
+          monthStartStr,
+          allowStudentCounts,
+          allowStaff,
+          allowPendingLeaves,
+          requestedRole === 'teacher',
+          allowAttendance,
+          allowFinance,
+        ],
+      );
+
+      if (allowStudentCounts) {
+        totalStudents = Number(metricsRow?.totalStudents ?? 0);
+        totalClasses = Number(metricsRow?.totalClasses ?? 0);
+        assignedClassesCount = totalClasses;
+      }
+      if (allowStaff) {
+        totalTeachers = Number(metricsRow?.totalTeachers ?? 0);
+        totalEmployees = Number(metricsRow?.totalEmployees ?? 0);
+      }
+      if (allowPendingLeaves) {
+        pendingLeavesCount = Number(metricsRow?.pendingLeavesCount ?? 0);
+      }
+      if (allowAttendance) {
+        const attTotal = Number(metricsRow?.todayAttTotal ?? 0);
+        const attPresent = Number(metricsRow?.todayAttPresent ?? 0);
+        todayAttendancePercent =
+          attTotal > 0 ? Math.round((attPresent * 1000) / attTotal) / 10 : null;
+      }
+      if (allowFinance) {
+        monthlyFeeCollection = Number(metricsRow?.monthlyFeeCollection ?? 0);
+        outstandingFeesTotal = Number(metricsRow?.outstandingFeesTotal ?? 0);
+        monthlyExpensesTotal = Number(metricsRow?.monthlyExpensesTotal ?? 0);
+      }
+    }
+
+    if (requestedRole === 'teacher') {
+      const empRow = await queryOne<{ Id: string }>(
+        'SELECT "Id" FROM employees WHERE "SchoolId" = $1 AND "UserId" = $2 LIMIT 1',
+        [schoolId, actor.userId],
+      );
+      if (empRow) {
+        const clsCount = await queryOne<{ count: string }>(
+          `SELECT COUNT(DISTINCT cid)::text AS count FROM (
+             SELECT "Id" AS cid FROM class_rooms WHERE "SchoolId" = $1 AND "ClassTeacherEmployeeId" = $2
+             UNION
+             SELECT "ClassRoomId" AS cid FROM timetable_slots WHERE "SchoolId" = $1 AND "TeacherEmployeeId" = $2
+           ) t`,
+          [schoolId, empRow.Id],
+        );
+        assignedClassesCount = Number(clsCount?.count ?? 0);
+      } else {
+        assignedClassesCount = 0;
+      }
+    }
+
     if (requestedRole === 'parent') {
       const childRow = await queryOne<{ count: string }>(
         `SELECT COUNT(*)::text AS count
            FROM student_parents sp
            JOIN parents p ON p."Id" = sp."ParentId"
-          WHERE p."UserId" = $1`,
-        [actor.userId],
+          WHERE p."SchoolId" = $1 AND p."UserId" = $2`,
+        [schoolId, actor.userId],
       );
       linkedChildrenCount = Number(childRow?.count ?? 0);
     }
 
-    const totalClasses = Number(metricsRow?.totalClasses ?? 0);
     res.json({
-      totalStudents: Number(metricsRow?.totalStudents ?? 0),
-      totalTeachers: Number(metricsRow?.totalTeachers ?? 0),
-      totalEmployees: Number(metricsRow?.totalEmployees ?? 0),
+      totalStudents,
+      totalTeachers,
+      totalEmployees,
       totalClasses,
       todayAttendancePercent,
-      pendingLeavesCount: Number(metricsRow?.pendingLeavesCount ?? 0),
-      monthlyFeeCollection: Number(metricsRow?.monthlyFeeCollection ?? 0),
-      outstandingFeesTotal: Number(metricsRow?.outstandingFeesTotal ?? 0),
-      monthlyExpensesTotal: Number(metricsRow?.monthlyExpensesTotal ?? 0),
-      assignedClassesCount: totalClasses,
+      pendingLeavesCount,
+      monthlyFeeCollection,
+      outstandingFeesTotal,
+      monthlyExpensesTotal,
+      assignedClassesCount,
       pendingMarksEntries: null,
       linkedChildrenCount,
     });

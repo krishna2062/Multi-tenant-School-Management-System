@@ -1705,6 +1705,7 @@ attendanceRouter.use(requireAuth);
 
 attendanceRouter.get(
   '/students',
+  requireRoles('admin', 'teacher', 'student', 'parent'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const actor = req.currentUser!;
@@ -3153,6 +3154,7 @@ examinationsRouter.post(
 examinationsRouter.get(
   '/results',
   requireAuth,
+  requireRoles('admin', 'exam_section', 'teacher', 'student', 'parent'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const actor = req.currentUser!;
@@ -3188,19 +3190,23 @@ examinationsRouter.get(
       }
     } else if (actor.role === 'teacher') {
       const myEmpId = await resolveTeacherEmployeeId(schoolId, actor.userId);
-      if (myEmpId) {
-        const classRows = await query<{ ClassRoomId: string }>(
-          `SELECT DISTINCT "Id" AS "ClassRoomId" FROM class_rooms WHERE "SchoolId" = $1 AND "ClassTeacherEmployeeId" = $2
-           UNION
-           SELECT DISTINCT "ClassRoomId" FROM timetable_slots WHERE "SchoolId" = $1 AND "TeacherEmployeeId" = $2`,
-          [schoolId, myEmpId],
-        );
-        const teacherClassIds = classRows.map((r) => r.ClassRoomId);
-        if (teacherClassIds.length > 0) {
-          params.push(teacherClassIds);
-          conditions.push(`es."ClassRoomId" = ANY($${params.length}::uuid[])`);
-        }
+      if (!myEmpId) {
+        res.json([]);
+        return;
       }
+      const classRows = await query<{ ClassRoomId: string }>(
+        `SELECT DISTINCT "Id" AS "ClassRoomId" FROM class_rooms WHERE "SchoolId" = $1 AND "ClassTeacherEmployeeId" = $2
+         UNION
+         SELECT DISTINCT "ClassRoomId" FROM timetable_slots WHERE "SchoolId" = $1 AND "TeacherEmployeeId" = $2`,
+        [schoolId, myEmpId],
+      );
+      const teacherClassIds = classRows.map((r) => r.ClassRoomId);
+      if (teacherClassIds.length === 0) {
+        res.json([]);
+        return;
+      }
+      params.push(teacherClassIds);
+      conditions.push(`es."ClassRoomId" = ANY($${params.length}::uuid[])`);
     }
 
     if (examinationId) {

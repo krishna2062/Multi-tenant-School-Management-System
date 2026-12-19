@@ -259,6 +259,7 @@ export const ROLE_NAVIGATION: Record<RoleCode, NavGroup[]> = {
       items: [
         { id: 'admin-users', label: 'Users & Credentials', path: '/admin/users', icon: 'KeyRound' },
         { id: 'admin-settings', label: 'School Settings', path: '/admin/settings', icon: 'Settings' },
+        { id: 'admin-profile', label: 'My Profile', path: '/admin/profile', icon: 'UserCircle' },
       ],
     },
   ],

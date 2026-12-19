@@ -10,6 +10,8 @@ import {
   type DbUserJoinedRow,
   hashPassword,
   HttpError,
+  invalidateSchoolAuthCache,
+  invalidateUserAuthCache,
   mapUserProfile,
   requireAuth,
   requireRoles,
@@ -577,6 +579,7 @@ superAdminRouter.patch(
       );
     });
 
+    invalidateSchoolAuthCache(schoolId);
     res.status(204).send();
   }),
 );
@@ -647,6 +650,7 @@ superAdminRouter.delete(
       );
     });
 
+    invalidateSchoolAuthCache(schoolId);
     res.status(204).send();
   }),
 );
@@ -916,6 +920,7 @@ superAdminRouter.delete(
       await query('DELETE FROM app_users WHERE "Id" = $1', [userId], client);
     });
 
+    invalidateUserAuthCache(userId);
     res.status(204).send();
   }),
 );
@@ -971,6 +976,7 @@ superAdminRouter.patch(
       );
     });
 
+    invalidateUserAuthCache(userId);
     res.status(204).send();
   }),
 );
@@ -1022,6 +1028,7 @@ superAdminRouter.patch(
       );
     });
 
+    invalidateUserAuthCache(userId);
     res.status(204).send();
   }),
 );

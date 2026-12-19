@@ -15,6 +15,7 @@ import {
   hashPassword,
   hashRefreshToken,
   HttpError,
+  invalidateUserAuthCache,
   mapUserProfile,
   requireAuth,
   revokeAllUserRefreshTokens,
@@ -340,6 +341,7 @@ authRouter.post(
 
 authRouter.post(
   '/logout',
+  authIpRateLimiter,
   asyncHandler(async (req, res) => {
     assertSafeCsrfOnCookieMutation(req);
     const rawToken = typeof req.cookies?.[REFRESH_COOKIE_NAME] === 'string'
@@ -493,6 +495,7 @@ authRouter.post(
       );
     });
 
+    invalidateUserAuthCache(user.Id);
     const refreshedUser = await queryOne<DbUserJoinedRow>(
       `${USER_PROFILE_SELECT}
         WHERE u."Id" = $1

@@ -4,7 +4,7 @@ import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import type { PoolClient } from 'pg';
 import { JWT_CONFIG } from './config.ts';
-import { query } from './db.ts';
+import { query, queryOne } from './db.ts';
 
 export type RoleKey =
   | 'superadmin'
@@ -154,8 +154,6 @@ export const ROLE_PERMISSIONS: Record<RoleKey, string[]> = {
   ],
   exam_section: [
     'student.read',
-    'classes.manage',
-    'subjects.manage',
     'exam.manage',
     'marks.enter',
     'results.publish',
@@ -276,11 +274,75 @@ export interface AuthenticatedRequest extends Request {
 }
 
 export function getRequestIp(req: Request): string | null {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
-  }
+  // Rely on Express req.ip computed from bounded `trust proxy` hop count to prevent X-Forwarded-For spoofing.
   return req.ip || req.socket?.remoteAddress || null;
+}
+
+interface AuthStatusCacheEntry {
+  isActive: boolean;
+  role: RoleKey;
+  schoolId: string | null;
+  schoolStatus: string | null;
+  expiresAt: number;
+}
+
+const AUTH_STATUS_CACHE_TTL_MS = 15_000;
+const AUTH_STATUS_CACHE_MAX_SIZE = 5_000;
+const authStatusCache = new Map<string, AuthStatusCacheEntry>();
+
+export function invalidateUserAuthCache(userId: string): void {
+  authStatusCache.delete(userId);
+}
+
+export function invalidateSchoolAuthCache(schoolId: string): void {
+  for (const [uid, entry] of authStatusCache.entries()) {
+    if (entry.schoolId === schoolId) {
+      authStatusCache.delete(uid);
+    }
+  }
+}
+
+async function getLiveAuthStatus(userId: string): Promise<AuthStatusCacheEntry | null> {
+  const now = Date.now();
+  const cached = authStatusCache.get(userId);
+  if (cached && cached.expiresAt > now) {
+    return cached;
+  }
+  const row = await queryOne<{
+    IsActive: boolean;
+    Role: string;
+    SchoolId: string | null;
+    SchoolStatus: string | null;
+  }>(
+    `SELECT u."IsActive", u."Role", u."SchoolId", s."Status" AS "SchoolStatus"
+       FROM app_users u
+       LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
+      WHERE u."Id" = $1
+      LIMIT 1`,
+    [userId],
+  );
+  if (!row) {
+    authStatusCache.delete(userId);
+    return null;
+  }
+  const entry: AuthStatusCacheEntry = {
+    isActive: Boolean(row.IsActive),
+    role: toRoleKey(row.Role),
+    schoolId: row.SchoolId ?? null,
+    schoolStatus: row.SchoolStatus ?? null,
+    expiresAt: now + AUTH_STATUS_CACHE_TTL_MS,
+  };
+  if (authStatusCache.size >= AUTH_STATUS_CACHE_MAX_SIZE) {
+    for (const [k, v] of authStatusCache.entries()) {
+      if (v.expiresAt <= now) authStatusCache.delete(k);
+    }
+    if (authStatusCache.size >= AUTH_STATUS_CACHE_MAX_SIZE) {
+      const oldestKey = authStatusCache.keys().next().value;
+      if (oldestKey) authStatusCache.delete(oldestKey);
+    }
+  }
+  authStatusCache.set(userId, entry);
+  return entry;
 }
 
 export function requireAuth(
@@ -299,31 +361,56 @@ export function requireAuth(
     next(new HttpError(401, 'Authentication required.', 'UNAUTHORIZED'));
     return;
   }
+
+  let decoded: jwt.JwtPayload;
   try {
-    const decoded = jwt.verify(token, JWT_CONFIG.signingKey, {
+    decoded = jwt.verify(token, JWT_CONFIG.signingKey, {
       algorithms: ['HS256'],
       issuer: JWT_CONFIG.issuer,
       audience: JWT_CONFIG.audience,
     }) as jwt.JwtPayload;
-
-    const userId = String(decoded.sub || '');
-    const role = String(decoded.role || '') as RoleKey;
-    if (!userId || !(role in ROLE_TO_DB)) {
-      next(new HttpError(401, 'Invalid or expired access token.', 'TOKEN_INVALID'));
-      return;
-    }
-
-    req.currentUser = {
-      userId,
-      username: String(decoded.username || ''),
-      role,
-      schoolId: decoded.schoolId ? String(decoded.schoolId) : null,
-      ipAddress: getRequestIp(req),
-    };
-    next();
   } catch {
     next(new HttpError(401, 'Invalid or expired access token.', 'TOKEN_INVALID'));
+    return;
   }
+
+  const userId = String(decoded.sub || '');
+  const role = String(decoded.role || '') as RoleKey;
+  if (!userId || !(role in ROLE_TO_DB) || !UUID_REGEX.test(userId)) {
+    next(new HttpError(401, 'Invalid or expired access token.', 'TOKEN_INVALID'));
+    return;
+  }
+
+  void getLiveAuthStatus(userId)
+    .then((live) => {
+      if (!live) {
+        next(new HttpError(401, 'Account no longer exists.', 'UNAUTHORIZED'));
+        return;
+      }
+      if (!live.isActive) {
+        next(new HttpError(403, 'This user account has been suspended.', 'ACCOUNT_SUSPENDED'));
+        return;
+      }
+      if (live.role !== 'superadmin' && (!live.schoolId || live.schoolStatus === 'Suspended')) {
+        next(
+          new HttpError(
+            403,
+            "Your school's subscription is suspended. Please contact the Super Admin.",
+            'SCHOOL_SUSPENDED',
+          ),
+        );
+        return;
+      }
+      req.currentUser = {
+        userId,
+        username: String(decoded.username || ''),
+        role: live.role,
+        schoolId: live.schoolId,
+        ipAddress: getRequestIp(req),
+      };
+      next();
+    })
+    .catch(next);
 }
 
 export function requireRoles(...allowed: RoleKey[]) {
@@ -543,6 +630,7 @@ interface RateLimitBucket {
   resetAt: number;
 }
 
+const MAX_RATE_LIMIT_BUCKETS = 10_000;
 const rateLimitStores = new Map<string, Map<string, RateLimitBucket>>();
 
 export function getRateLimitStore(prefix: string): Map<string, RateLimitBucket> {
@@ -561,6 +649,10 @@ function pruneExpiredBuckets(store: Map<string, RateLimitBucket>, now: number): 
       store.delete(k);
     }
   }
+  if (store.size >= MAX_RATE_LIMIT_BUCKETS) {
+    const oldestKey = store.keys().next().value;
+    if (oldestKey) store.delete(oldestKey);
+  }
 }
 
 export function checkRateLimit(
@@ -568,27 +660,95 @@ export function checkRateLimit(
   key: string,
   windowMs: number,
   max: number,
-): { allowed: boolean; retryAfterSec: number } {
+): { allowed: boolean; retryAfterSec: number; remaining: number } {
   const now = Date.now();
   const store = getRateLimitStore(prefix);
   pruneExpiredBuckets(store, now);
   const existing = store.get(key);
   if (!existing || existing.resetAt <= now) {
     store.set(key, { count: 1, resetAt: now + windowMs });
-    return { allowed: true, retryAfterSec: 0 };
+    return { allowed: true, retryAfterSec: 0, remaining: Math.max(0, max - 1) };
   }
   existing.count += 1;
   if (existing.count > max) {
     return {
       allowed: false,
       retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+      remaining: 0,
     };
   }
-  return { allowed: true, retryAfterSec: 0 };
+  return { allowed: true, retryAfterSec: 0, remaining: Math.max(0, max - existing.count) };
+}
+
+const upstashUrl = process.env.UPSTASH_REDIS_REST_URL?.trim().replace(/\/+$/, '') || '';
+const upstashToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim() || '';
+let upstashWarned = false;
+
+async function checkDistributedRateLimit(
+  prefix: string,
+  key: string,
+  windowMs: number,
+  max: number,
+): Promise<{ allowed: boolean; retryAfterSec: number; remaining: number }> {
+  if (!upstashUrl || !upstashToken) {
+    return checkRateLimit(prefix, key, windowMs, max);
+  }
+  try {
+    const redisKey = `rl:${prefix}:${key}`;
+    const windowSec = Math.max(1, Math.ceil(windowMs / 1000));
+    const resp = await fetch(`${upstashUrl}/pipeline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${upstashToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify([
+        ['INCR', redisKey],
+        ['EXPIRE', redisKey, String(windowSec), 'NX'],
+        ['TTL', redisKey],
+      ]),
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const data = (await resp.json()) as Array<{ result?: number }>;
+    const count = Number(data?.[0]?.result ?? 1);
+    const ttl = Math.max(1, Number(data?.[2]?.result ?? windowSec));
+    if (count > max) {
+      return { allowed: false, retryAfterSec: ttl, remaining: 0 };
+    }
+    return { allowed: true, retryAfterSec: 0, remaining: Math.max(0, max - count) };
+  } catch (err) {
+    if (!upstashWarned) {
+      upstashWarned = true;
+      logEvent('warn', 'rate_limit_fallback', {
+        reason: err instanceof Error ? err.message : 'upstash_unavailable',
+      });
+    }
+    return checkRateLimit(prefix, key, windowMs, max);
+  }
 }
 
 export function clearRateLimitKey(prefix: string, key: string): void {
   rateLimitStores.get(prefix)?.delete(key);
+}
+
+export function logEvent(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  meta: Record<string, unknown> = {},
+): void {
+  const payload = {
+    ts: new Date().toISOString(),
+    level,
+    event,
+    ...meta,
+  };
+  const line = JSON.stringify(payload);
+  if (level === 'error') console.error(line);
+  else if (level === 'warn') console.warn(line);
+  else console.log(line);
 }
 
 export function createRateLimiter(options: {
@@ -605,16 +765,21 @@ export function createRateLimiter(options: {
   } = options;
   return (req: Request, res: Response, next: NextFunction): void => {
     const ip = getRequestIp(req) || 'unknown';
-    const result = checkRateLimit(keyPrefix, ip, windowMs, max);
-    if (!result.allowed) {
-      res.setHeader('Retry-After', String(result.retryAfterSec));
-      res.status(429).json({
-        code: 'RATE_LIMITED',
-        message,
-      });
-      return;
-    }
-    next();
+    void checkDistributedRateLimit(keyPrefix, ip, windowMs, max)
+      .then((result) => {
+        res.setHeader('X-RateLimit-Limit', String(max));
+        res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+        if (!result.allowed) {
+          res.setHeader('Retry-After', String(result.retryAfterSec));
+          res.status(429).json({
+            code: 'RATE_LIMITED',
+            message,
+          });
+          return;
+        }
+        next();
+      })
+      .catch(next);
   };
 }
 

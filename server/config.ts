@@ -24,9 +24,8 @@ export interface PgConnectionConfig {
   database: string;
   user: string;
   password: string;
-  ssl: false | { rejectUnauthorized: boolean };
+  ssl: false | { rejectUnauthorized: boolean; ca?: string };
   isLocalHost: boolean;
-  fingerprintSource: string;
 }
 
 function stripOuterQuotes(value: string): string {
@@ -100,10 +99,26 @@ function parseQueryParams(queryStr: string): Record<string, string> {
   return out;
 }
 
+function loadOptionalCaCert(): string | undefined {
+  const inlineCa = sanitizeEnvValue(process.env.DATABASE_CA_CERT);
+  if (inlineCa) {
+    return inlineCa.replace(/\\n/g, '\n');
+  }
+  const certPath = sanitizeEnvValue(process.env.PGSSLROOTCERT);
+  if (certPath && fs.existsSync(certPath)) {
+    try {
+      return fs.readFileSync(certPath, 'utf8');
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 function buildSslConfig(
   host: string,
   sslMode?: string,
-): { isLocalHost: boolean; ssl: false | { rejectUnauthorized: boolean } } {
+): { isLocalHost: boolean; ssl: false | { rejectUnauthorized: boolean; ca?: string } } {
   const normalizedHost = host.trim().toLowerCase();
   const isLocalHost =
     normalizedHost === 'localhost' ||
@@ -114,10 +129,42 @@ function buildSslConfig(
   if (mode === 'disable') {
     return { isLocalHost, ssl: false };
   }
-  if (isLocalHost && mode !== 'require' && mode !== 'verify-full' && mode !== 'verify-ca' && mode !== 'no-verify') {
+  if (
+    isLocalHost &&
+    mode !== 'require' &&
+    mode !== 'verify-full' &&
+    mode !== 'verify-ca' &&
+    mode !== 'no-verify'
+  ) {
     return { isLocalHost, ssl: false };
   }
-  return { isLocalHost, ssl: { rejectUnauthorized: false } };
+
+  const ca = loadOptionalCaCert();
+  if (mode === 'no-verify') {
+    return { isLocalHost, ssl: { rejectUnauthorized: false, ...(ca ? { ca } : {}) } };
+  }
+
+  if (mode === 'verify-full' || mode === 'verify-ca') {
+    return { isLocalHost, ssl: { rejectUnauthorized: true, ...(ca ? { ca } : {}) } };
+  }
+
+  const explicitVerify = sanitizeEnvValue(process.env.DATABASE_SSL_REJECT_UNAUTHORIZED).toLowerCase();
+  if (explicitVerify === 'true' || Boolean(ca)) {
+    return { isLocalHost, ssl: { rejectUnauthorized: true, ...(ca ? { ca } : {}) } };
+  }
+  if (explicitVerify === 'false') {
+    return { isLocalHost, ssl: { rejectUnauthorized: false } };
+  }
+
+  // Supabase Session/Transaction Poolers present an intermediate CA not always bundled in minimal containers.
+  // Encrypt TLS while advising operators to provide DATABASE_CA_CERT + sslmode=verify-full for full pinning.
+  const isSupabasePooler =
+    normalizedHost.endsWith('.supabase.com') || normalizedHost.endsWith('.supabase.co');
+  if (isSupabasePooler) {
+    return { isLocalHost, ssl: { rejectUnauthorized: false } };
+  }
+
+  return { isLocalHost, ssl: { rejectUnauthorized: true } };
 }
 
 export function parsePostgresConfig(rawInput: string): PgConnectionConfig | null {
@@ -187,7 +234,6 @@ export function parsePostgresConfig(rawInput: string): PgConnectionConfig | null
 
     if (!host) return null;
     const { isLocalHost, ssl } = buildSslConfig(host, queryParams['sslmode']);
-    const fingerprintSource = `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(database)}`;
     return {
       host,
       port,
@@ -196,7 +242,6 @@ export function parsePostgresConfig(rawInput: string): PgConnectionConfig | null
       password,
       ssl,
       isLocalHost,
-      fingerprintSource,
     };
   }
 
@@ -219,7 +264,6 @@ export function parsePostgresConfig(rawInput: string): PgConnectionConfig | null
   const user = (parts['username'] || parts['user id'] || parts['user'] || 'postgres').trim() || 'postgres';
   const password = parts['password'] ?? '';
   const { isLocalHost, ssl } = buildSslConfig(host, parts['ssl mode'] || parts['sslmode']);
-  const fingerprintSource = `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(database)}`;
 
   return {
     host,
@@ -229,7 +273,6 @@ export function parsePostgresConfig(rawInput: string): PgConnectionConfig | null
     password,
     ssl,
     isLocalHost,
-    fingerprintSource,
   };
 }
 
@@ -242,7 +285,6 @@ function resolveDiscretePgConfig(): PgConnectionConfig | null {
   const user = sanitizeEnvValue(process.env.POSTGRES_USER) || 'postgres';
   const password = sanitizeEnvValue(process.env.POSTGRES_PASSWORD);
   const { isLocalHost, ssl } = buildSslConfig(host);
-  const fingerprintSource = `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(database)}`;
   return {
     host,
     port,
@@ -251,7 +293,6 @@ function resolveDiscretePgConfig(): PgConnectionConfig | null {
     password,
     ssl,
     isLocalHost,
-    fingerprintSource,
   };
 }
 
@@ -268,7 +309,7 @@ const rawDbConn =
 export const PG_CONFIG: PgConnectionConfig | null =
   parsePostgresConfig(rawDbConn) ?? resolveDiscretePgConfig();
 
-export const DATABASE_URL = PG_CONFIG?.fingerprintSource || '';
+export const DATABASE_CONFIGURED = Boolean(PG_CONFIG);
 
 const envSigningKey =
   sanitizeEnvValue(process.env.JWT_SIGNING_KEY) ||
@@ -279,12 +320,12 @@ function resolveJwtSigningKey(): string {
   if (envSigningKey.length >= 32) {
     return envSigningKey;
   }
-  if (PG_CONFIG?.fingerprintSource) {
-    // Derive a deterministic runtime key from the private DB secret so serverless cold starts share signing keys if JWT_SIGNING_KEY was omitted.
-    return crypto
-      .createHmac('sha256', PG_CONFIG.fingerprintSource)
-      .update(process.env.VERCEL_PROJECT_ID || 'school-management-jwt')
-      .digest('hex');
+  const isProdOrServerless =
+    process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  if (isProdOrServerless) {
+    console.warn(
+      '[Config Warning] JWT_SIGNING_KEY is missing or shorter than 32 characters. Generating an ephemeral in-memory signing key; sessions will reset on restart/cold start. Set JWT_SIGNING_KEY (>= 32 chars) in your environment.',
+    );
   }
   return crypto.randomBytes(32).toString('hex');
 }
@@ -307,5 +348,22 @@ export const SEED_SUPERADMIN = {
   fullName: sanitizeEnvValue(process.env.SeedSuperAdmin__FullName) || 'Platform Super Administrator',
   password: sanitizeEnvValue(process.env.SeedSuperAdmin__Password) || '',
 };
+
+const rawTrustProxy = sanitizeEnvValue(process.env.TRUST_PROXY_HOPS);
+export const TRUST_PROXY_HOPS: number | boolean = (() => {
+  if (!rawTrustProxy) return 1;
+  if (rawTrustProxy.toLowerCase() === 'false') return false;
+  const parsed = Number(rawTrustProxy);
+  if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 10) return parsed;
+  return 1;
+})();
+
+export const ALLOWED_ORIGINS: string[] = sanitizeEnvValue(process.env.ALLOWED_ORIGINS)
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+export const IS_PRODUCTION =
+  process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
 
 export const SERVER_PORT = Number(process.env.PORT) || 3000;
