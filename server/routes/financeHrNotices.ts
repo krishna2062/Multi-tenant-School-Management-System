@@ -12,6 +12,7 @@ import {
   requireRoles,
   requireSchoolId,
   toRoleKey,
+  validateImageDataUrl,
 } from '../security.ts';
 
 function toDateStr(val: Date | string): string {
@@ -453,9 +454,19 @@ financeRouter.post(
       throw new HttpError(404, 'Student not found.', 'NOT_FOUND');
     }
 
+    const schoolMeta = await queryOne<{ BillPrefix: string | null }>(
+      'SELECT "BillPrefix" FROM school_tenants WHERE "Id" = $1',
+      [schoolId],
+    );
+    const rawPrefix = (schoolMeta?.BillPrefix || 'BILL')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]/g, '');
+    const prefix = rawPrefix || 'BILL';
+
     const netAmount = Math.max(0, grossAmount - discountAmount);
     const status = netAmount === 0 ? 'Paid' : 'Unpaid';
-    const invoiceNo = `INV-${yyyymmdd()}-${randomDigits()}`;
+    const invoiceNo = `${prefix}-${yyyymmdd()}-${randomDigits()}`;
     const id = crypto.randomUUID();
 
     await query(
@@ -749,6 +760,9 @@ financeRouter.get(
       Id: string;
       ReceiptNo: string;
       InvoiceNo: string;
+      InvoiceTitle: string;
+      AdmissionNo: string;
+      ClassName: string;
       FirstName: string;
       LastName: string;
       Amount: string;
@@ -757,11 +771,13 @@ financeRouter.get(
       CollectedByName: string;
       IsReversed: boolean;
     }>(
-      `SELECT p."Id", p."ReceiptNo", i."InvoiceNo", st."FirstName", st."LastName",
+      `SELECT p."Id", p."ReceiptNo", i."InvoiceNo", i."Title" AS "InvoiceTitle",
+              st."AdmissionNo", c."Name" AS "ClassName", st."FirstName", st."LastName",
               p."Amount"::text, p."PaymentMethod", p."PaidAtUtc", p."CollectedByName", p."IsReversed"
          FROM payment_records p
          JOIN student_fee_invoices i ON i."Id" = p."InvoiceId"
          JOIN students st ON st."Id" = i."StudentId"
+         JOIN class_rooms c ON c."Id" = st."ClassRoomId"
         WHERE ${conditions.join(' AND ')}
         ORDER BY p."PaidAtUtc" DESC`,
       params,
@@ -772,6 +788,9 @@ financeRouter.get(
         id: p.Id,
         receiptNo: p.ReceiptNo,
         invoiceNo: p.InvoiceNo,
+        invoiceTitle: p.InvoiceTitle,
+        admissionNo: p.AdmissionNo,
+        className: p.ClassName,
         studentName: `${p.FirstName} ${p.LastName}`,
         amount: Number(p.Amount),
         paymentMethod: p.PaymentMethod,
@@ -1081,12 +1100,13 @@ hrRouter.get(
       JoiningDate: Date | string;
       EmploymentType: string;
       Status: string;
+      PhotoUrl: string | null;
     }>(
       `SELECT e."Id", e."UserId", u."Username" AS "PortalUsername",
               u."Role" AS "PortalRole", u."IsActive" AS "PortalIsActive",
               e."EmployeeCode", e."FullName", d."Name" AS "DepartmentName",
               e."Designation", e."Phone", e."Email", e."JoiningDate",
-              e."EmploymentType", e."Status"
+              e."EmploymentType", e."Status", COALESCE(e."PhotoUrl", u."PhotoUrl") AS "PhotoUrl"
          FROM employees e
          JOIN departments d ON d."Id" = e."DepartmentId"
          LEFT JOIN app_users u ON u."Id" = e."UserId"
@@ -1112,6 +1132,7 @@ hrRouter.get(
         joiningDate: toDateStr(e.JoiningDate),
         employmentType: e.EmploymentType,
         status: e.Status,
+        photoUrl: e.PhotoUrl ?? null,
       })),
       totalCount,
       page,
@@ -1141,6 +1162,7 @@ hrRouter.post(
     const email = String(body.email ?? '').trim();
     const joiningDate = String(body.joiningDate ?? '').trim();
     const empType = mapEmploymentTypeDb(String(body.employmentType ?? 'Full-Time'));
+    const photoUrl = validateImageDataUrl(body.photoUrl, 'employee photo');
 
     const dup = await queryOne<{ Id: string }>(
       'SELECT "Id" FROM employees WHERE "SchoolId" = $1 AND "EmployeeCode" = $2 LIMIT 1',
@@ -1211,8 +1233,8 @@ hrRouter.post(
         await query(
           `INSERT INTO app_users (
             "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "Phone",
-            "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedByUserId", "CreatedAtUtc"
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10,$11,$12)`,
+            "PhotoUrl", "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedByUserId", "CreatedAtUtc"
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,$12,$13)`,
           [
             userId,
             schoolId,
@@ -1221,6 +1243,7 @@ hrRouter.post(
             email,
             fullName,
             phone,
+            photoUrl,
             hash,
             dbRole,
             mustChangePassword,
@@ -1234,8 +1257,8 @@ hrRouter.post(
       await query(
         `INSERT INTO employees (
           "Id", "SchoolId", "UserId", "DepartmentId", "EmployeeCode", "FullName",
-          "Designation", "Phone", "Email", "JoiningDate", "EmploymentType", "Status", "CreatedAtUtc"
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11,'Active',$12)`,
+          "Designation", "Phone", "Email", "PhotoUrl", "JoiningDate", "EmploymentType", "Status", "CreatedAtUtc"
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$12,'Active',$13)`,
         [
           employeeId,
           schoolId,
@@ -1246,6 +1269,7 @@ hrRouter.post(
           designation,
           phone,
           email,
+          photoUrl,
           joiningDate,
           empType,
           now,
@@ -1276,6 +1300,7 @@ hrRouter.post(
       joiningDate,
       employmentType: empType,
       status: 'Active',
+      photoUrl,
     });
   }),
 );
@@ -1295,9 +1320,11 @@ hrRouter.put(
     const email = String(body.email ?? '').trim();
     const joiningDate = String(body.joiningDate ?? '').trim();
     const empType = mapEmploymentTypeDb(String(body.employmentType ?? 'Full-Time'));
+    const hasPhotoField = Object.prototype.hasOwnProperty.call(body, 'photoUrl');
+    const photoUrl = hasPhotoField ? validateImageDataUrl(body.photoUrl, 'employee photo') : undefined;
 
-    const existing = await queryOne<{ Status: string; UserId: string | null }>(
-      'SELECT "Status", "UserId" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2',
+    const existing = await queryOne<{ Status: string; UserId: string | null; PhotoUrl: string | null }>(
+      'SELECT "Status", "UserId", "PhotoUrl" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2',
       [employeeId, schoolId],
     );
     if (!existing) {
@@ -1339,12 +1366,13 @@ hrRouter.put(
         );
       }
 
+      const nextPhotoUrl = hasPhotoField ? (photoUrl ?? null) : existing.PhotoUrl;
       await query(
         `UPDATE employees
             SET "EmployeeCode" = $1, "FullName" = $2, "DepartmentId" = $3, "Designation" = $4,
-                "Phone" = $5, "Email" = $6, "JoiningDate" = $7::date, "EmploymentType" = $8,
-                "Status" = $9, "UpdatedAtUtc" = $10
-          WHERE "Id" = $11 AND "SchoolId" = $12`,
+                "Phone" = $5, "Email" = $6, "PhotoUrl" = $7, "JoiningDate" = $8::date, "EmploymentType" = $9,
+                "Status" = $10, "UpdatedAtUtc" = $11
+          WHERE "Id" = $12 AND "SchoolId" = $13`,
         [
           employeeCode,
           fullName,
@@ -1352,6 +1380,7 @@ hrRouter.put(
           designation,
           phone,
           email,
+          nextPhotoUrl,
           joiningDate,
           empType,
           status,
@@ -1380,11 +1409,11 @@ hrRouter.put(
           IsActive: boolean;
         }>(
           `UPDATE app_users
-              SET "FullName" = $1, "Email" = $2, "Phone" = $3,
-                  "Role" = COALESCE($4, "Role"), "UpdatedAtUtc" = $5
-            WHERE "Id" = $6 AND "SchoolId" = $7
+              SET "FullName" = $1, "Email" = $2, "Phone" = $3, "PhotoUrl" = $4,
+                  "Role" = COALESCE($5, "Role"), "UpdatedAtUtc" = $6
+            WHERE "Id" = $7 AND "SchoolId" = $8
             RETURNING "Username", "Role", "IsActive"`,
-          [fullName, email, phone, nextDbRole, now, existing.UserId, schoolId],
+          [fullName, email, phone, nextPhotoUrl, nextDbRole, now, existing.UserId, schoolId],
           client,
         );
         if (linkedUser) {
@@ -1399,6 +1428,7 @@ hrRouter.put(
         portalUsername,
         portalRole,
         portalIsActive,
+        photoUrl: nextPhotoUrl,
       };
     });
 
@@ -1417,6 +1447,7 @@ hrRouter.put(
       joiningDate,
       employmentType: empType,
       status,
+      photoUrl: txResult.photoUrl,
     });
   }),
 );

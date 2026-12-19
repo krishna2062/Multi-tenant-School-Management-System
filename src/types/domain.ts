@@ -6,12 +6,24 @@ export interface AcademicSessionDto {
   isCurrent: boolean;
 }
 
+export interface ClassSubjectSummaryDto {
+  id: string;
+  code: string;
+  name: string;
+  type: 'Core' | 'Elective' | 'Lab' | string;
+  fullMarks: number;
+  passMarks: number;
+}
+
 export interface ClassRoomDto {
   id: string;
   name: string;
   numericGrade: number;
+  classTeacherEmployeeId?: string | null;
+  classTeacherName?: string | null;
   sectionCount: number;
   studentCount: number;
+  subjects?: ClassSubjectSummaryDto[];
 }
 
 export interface SectionDto {
@@ -27,6 +39,9 @@ export interface SubjectDto {
   code: string;
   name: string;
   type: 'Core' | 'Elective' | 'Lab';
+  fullMarks?: number;
+  passMarks?: number;
+  assignedClassCount?: number;
   isActive: boolean;
 }
 
@@ -45,6 +60,7 @@ export interface StudentDto {
   rollNo: string;
   guardianName: string;
   guardianPhone: string;
+  photoUrl?: string | null;
   status: 'Active' | 'Transferred' | 'Graduated' | 'Archived';
 }
 
@@ -54,6 +70,7 @@ export interface ParentDto {
   phone: string;
   email: string;
   occupation?: string;
+  photoUrl?: string | null;
   linkedStudentCount: number;
 }
 
@@ -64,6 +81,7 @@ export interface LinkedChildSummaryDto {
   className: string;
   sectionName: string;
   rollNo: string;
+  photoUrl?: string | null;
   attendanceRate: number | null;
   pendingFeeAmount: number;
 }
@@ -80,6 +98,7 @@ export interface EmployeeDto {
   designation: string;
   phone: string;
   email: string;
+  photoUrl?: string | null;
   joiningDate: string;
   employmentType: 'Full-Time' | 'Part-Time' | 'Contract';
   status: 'Active' | 'OnLeave' | 'Resigned' | 'Terminated';
@@ -110,6 +129,11 @@ export interface TimetableSlotDto {
   dayLabel: string;
   startTime: string;
   endTime: string;
+  durationMinutes?: number;
+  classId?: string;
+  sectionId?: string;
+  subjectId?: string;
+  teacherEmployeeId?: string;
   className: string;
   sectionName: string;
   subjectName: string;
@@ -127,18 +151,74 @@ export interface ExaminationDto {
   status: 'Draft' | 'Scheduled' | 'MarksEntry' | 'Published';
 }
 
+export interface ExamResultSubjectDto {
+  subjectId: string;
+  subjectCode: string;
+  subjectName: string;
+  marksObtained: number;
+  maxMarks: number;
+  passMarks: number;
+  isAbsent: boolean;
+  grade: string;
+  status: 'Pass' | 'Fail' | 'Absent';
+  remarks?: string;
+}
+
 export interface ExamResultDto {
   id: string;
+  examinationId?: string;
   examinationName: string;
+  examType?: string;
+  examDate?: string;
+  studentId?: string;
   studentName: string;
+  studentPhotoUrl?: string | null;
   admissionNo: string;
+  rollNo?: string;
+  classId?: string;
   className: string;
+  sectionName?: string;
   totalMarks: number;
   maxTotalMarks: number;
   percentage: number;
   grade: string;
+  gpa?: number;
   passStatus: 'Pass' | 'Fail';
   isPublished: boolean;
+  subjects?: ExamResultSubjectDto[];
+}
+
+export interface MarksSheetDto {
+  examinationId: string;
+  examinationName: string;
+  examType: string;
+  examStatus: string;
+  classId: string;
+  className: string;
+  classTeacherEmployeeId: string | null;
+  classTeacherName: string | null;
+  isClassTeacher: boolean;
+  canEdit: boolean;
+  isClassPublished: boolean;
+  publishedMarkCount: number;
+  totalMarkCount: number;
+  subjects: ClassSubjectSummaryDto[];
+  students: Array<{
+    id: string;
+    admissionNo: string;
+    rollNo: string;
+    fullName: string;
+    sectionId: string;
+    sectionName: string;
+    photoUrl?: string | null;
+  }>;
+  marks: Record<
+    string,
+    Record<
+      string,
+      { marksObtained: number; isAbsent: boolean; remarks: string; isPublished: boolean }
+    >
+  >;
 }
 
 export interface HomeworkDto {
@@ -184,6 +264,9 @@ export interface PaymentRecordDto {
   id: string;
   receiptNo: string;
   invoiceNo: string;
+  invoiceTitle?: string;
+  admissionNo?: string;
+  className?: string;
   studentName: string;
   amount: number;
   paymentMethod: string;
@@ -287,6 +370,13 @@ export interface SchoolTenantDto {
   schoolCode: string;
   schoolName: string;
   portalTitle: string;
+  logoUrl?: string | null;
+  panNo?: string;
+  billPrefix?: string;
+  billFormat?: 'standard' | 'modern' | 'compact';
+  resultFormat?: 'standard' | 'detailed' | 'compact';
+  resultHeaderNote?: string;
+  principalName?: string;
   address: string;
   phone: string;
   email: string;

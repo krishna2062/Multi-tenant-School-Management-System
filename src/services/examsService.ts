@@ -1,5 +1,5 @@
 import { axiosClient } from '../lib/axiosClient';
-import type { ExaminationDto, ExamResultDto } from '../types/domain';
+import type { ExaminationDto, ExamResultDto, MarksSheetDto } from '../types/domain';
 
 export const examsService = {
   async listExaminations(): Promise<ExaminationDto[]> {
@@ -34,12 +34,49 @@ export const examsService = {
     await axiosClient.delete(`/examinations/${examinationId}`);
   },
 
-  async publishResults(examinationId: string): Promise<void> {
-    await axiosClient.post(`/examinations/${examinationId}/publish`);
+  async getMarksSheet(
+    examinationId: string,
+    classId: string,
+    sectionId?: string,
+  ): Promise<MarksSheetDto> {
+    const res = await axiosClient.get<MarksSheetDto>(
+      `/examinations/${examinationId}/marks-sheet`,
+      { params: { classId, ...(sectionId ? { sectionId } : {}) } },
+    );
+    return res.data;
+  },
+
+  async saveMarksSheet(
+    examinationId: string,
+    payload: {
+      classId: string;
+      publish?: boolean;
+      entries: Array<{
+        studentId: string;
+        subjectId: string;
+        marksObtained: number | string;
+        isAbsent: boolean;
+        remarks?: string;
+      }>;
+    },
+  ): Promise<{ savedCount: number; published: boolean }> {
+    const res = await axiosClient.put<{ savedCount: number; published: boolean }>(
+      `/examinations/${examinationId}/marks-sheet`,
+      payload,
+    );
+    return res.data;
+  },
+
+  async publishResults(
+    examinationId: string,
+    options?: { classId?: string; published?: boolean },
+  ): Promise<void> {
+    await axiosClient.post(`/examinations/${examinationId}/publish`, options ?? {});
   },
 
   async listResults(params: {
     examinationId?: string;
+    classId?: string;
     studentId?: string;
   }): Promise<ExamResultDto[]> {
     const res = await axiosClient.get<ExamResultDto[]>('/results', { params });

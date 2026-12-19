@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { RefreshCw } from 'lucide-react';
 import { FormModal } from '../../components/common/FormModal';
 import { DatePickerField, FormField, SelectField } from '../../components/forms/FormFields';
+import { ImageUploadField } from '../../components/forms/ImageUploadField';
 import { studentsService } from '../../services/studentsService';
 import type { StudentDto } from '../../types/domain';
 
@@ -145,6 +146,7 @@ export function StudentAdmissionModal({
   onSuccess,
   onError,
 }: StudentAdmissionModalProps) {
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const {
     register,
     handleSubmit,
@@ -167,6 +169,7 @@ export function StudentAdmissionModal({
 
   useEffect(() => {
     if (isOpen) {
+      setPhotoUrl(null);
       reset({
         gender: 'Male',
         issueStudentLogin: true,
@@ -196,6 +199,7 @@ export function StudentAdmissionModal({
         rollNo: values.rollNo,
         guardianName: values.guardianName,
         guardianPhone: values.guardianPhone,
+        photoUrl,
         studentPortalLogin: values.issueStudentLogin
           ? {
               username: values.studentUsername!.trim(),
@@ -235,6 +239,13 @@ export function StudentAdmissionModal({
       maxWidthClass="max-w-3xl"
     >
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+        <ImageUploadField
+          label="Student Profile Photo"
+          value={photoUrl}
+          onChange={setPhotoUrl}
+          shape="circle"
+          helperText="Optional passport-style photo shown in directory and published report cards."
+        />
         <div className="grid gap-4 sm:grid-cols-2">
           <FormField
             id="adm-admissionNo"

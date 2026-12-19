@@ -2,13 +2,17 @@ import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Bell, BookOpen, ClipboardCheck, Plus, Users, Wallet } from 'lucide-react';
+import { Bell, BookOpen, ClipboardCheck, Plus, Printer, Users, Wallet } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { StatCard } from '../../components/dashboard/StatCard';
 import { DataTable, type DataColumn } from '../../components/tables/DataTable';
 import { FormModal } from '../../components/common/FormModal';
 import { EmptyState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
+import { Avatar } from '../../components/common/Avatar';
+import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
+import { PrintableResultModal } from '../../components/print/PrintableResultModal';
+import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
 import { DatePickerField, FormField, SelectField, TextareaField } from '../../components/forms/FormFields';
 import { useToastState } from '../../hooks/useToast';
 import { formatCount, formatCurrency, formatDateShort, formatPercent } from '../../lib/formatters';
@@ -122,14 +126,20 @@ export function ParentDashboardPage() {
           <h3 className="text-sm font-semibold text-slate-900 mb-3">Linked Children Summary</h3>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {children.map((child) => (
-              <div key={child.studentId} className="rounded-lg border border-slate-200 p-4 space-y-1">
-                <p className="text-sm font-semibold text-slate-900">{child.fullName}</p>
-                <p className="text-xs text-slate-500">
-                  {child.className} · {child.sectionName} (Roll {child.rollNo})
-                </p>
-                <p className="text-xs text-slate-600 pt-1">
-                  Pending Fee: <span className="font-semibold">{formatCurrency(child.pendingFeeAmount, schoolSettings.currencyCode)}</span>
-                </p>
+              <div key={child.studentId} className="flex items-start gap-3 rounded-lg border border-slate-200 p-4">
+                <Avatar src={child.photoUrl} name={child.fullName} size="lg" />
+                <div className="min-w-0 space-y-1">
+                  <p className="truncate text-sm font-semibold text-slate-900">{child.fullName}</p>
+                  <p className="text-xs text-slate-500">
+                    {child.className} · {child.sectionName} (Roll {child.rollNo})
+                  </p>
+                  <p className="text-xs text-slate-600 pt-1">
+                    Pending Fee:{' '}
+                    <span className="font-semibold">
+                      {formatCurrency(child.pendingFeeAmount, schoolSettings.currencyCode)}
+                    </span>
+                  </p>
+                </div>
               </div>
             ))}
           </div>
@@ -162,7 +172,16 @@ export function ParentChildrenPage() {
 
   const cols: DataColumn<LinkedChildSummaryDto>[] = [
     { key: 'adm', header: 'Admission No', render: (c) => c.admissionNo },
-    { key: 'name', header: 'Student Name', render: (c) => c.fullName },
+    {
+      key: 'name',
+      header: 'Student Name',
+      render: (c) => (
+        <div className="flex items-center gap-2.5">
+          <Avatar src={c.photoUrl} name={c.fullName} size="sm" />
+          <span className="font-medium text-slate-900">{c.fullName}</span>
+        </div>
+      ),
+    },
     { key: 'class', header: 'Class / Section', render: (c) => `${c.className} · ${c.sectionName}` },
     { key: 'roll', header: 'Roll No', align: 'right', render: (c) => c.rollNo },
     { key: 'att', header: 'Attendance', align: 'right', render: (c) => formatPercent(c.attendanceRate) },
@@ -210,19 +229,11 @@ export function ParentAcademicsPage() {
       .finally(() => setLoading(false));
   }, [selectedChildId]);
 
-  const cols: DataColumn<TimetableSlotDto>[] = [
-    { key: 'day', header: 'Day', render: (t) => t.dayLabel },
-    { key: 'time', header: 'Time', render: (t) => `${t.startTime} - ${t.endTime}` },
-    { key: 'subject', header: 'Subject', render: (t) => t.subjectName },
-    { key: 'teacher', header: 'Teacher', render: (t) => t.teacherName },
-    { key: 'room', header: 'Room', render: (t) => t.roomNo },
-  ];
-
   return (
     <DashboardLayout
       expectedRole="parent"
-      title="Child Academics & Routine"
-      subtitle="Subjects, teachers, and weekly timetable for your linked child"
+      title="Child Academics & Weekly Routine"
+      subtitle="Weekly timetable showing time range, subject, teacher name, and room for your linked child"
       actions={
         children.length > 0 ? (
           <select
@@ -245,14 +256,15 @@ export function ParentAcademicsPage() {
           title="No child academic profile loaded"
           description="Select a linked child once student-parent relationships are stored in PostgreSQL."
         />
+      ) : loading ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+          Loading class routine...
+        </div>
       ) : (
-        <DataTable
-          columns={cols}
-          rows={rows}
-          rowKey={(r) => r.id}
-          isLoading={loading}
-          emptyTitle="No routine slots configured"
-          emptyDescription="Weekly class timetable for the selected child will appear here."
+        <WeeklyTimetableTable
+          slots={rows}
+          mode="student"
+          emptyMessage="Weekly class timetable for the selected child will appear here once published."
         />
       )}
     </DashboardLayout>
@@ -348,7 +360,9 @@ export function ParentHomeworkPage() {
 }
 
 export function ParentResultsPage() {
+  const { schoolSettings } = useAuth();
   const [rows, setRows] = useState<ExamResultDto[]>([]);
+  const [printResult, setPrintResult] = useState<ExamResultDto | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -368,17 +382,48 @@ export function ParentResultsPage() {
   }, []);
 
   const cols: DataColumn<ExamResultDto>[] = [
-    { key: 'student', header: 'Child', render: (r) => r.studentName },
+    {
+      key: 'student',
+      header: 'Child',
+      render: (r) => (
+        <div className="flex items-center gap-2.5">
+          <Avatar src={r.studentPhotoUrl} name={r.studentName} size="sm" />
+          <span className="font-medium text-slate-900">{r.studentName}</span>
+        </div>
+      ),
+    },
     { key: 'exam', header: 'Examination', render: (r) => r.examinationName },
     { key: 'pct', header: 'Percentage', align: 'right', render: (r) => `${r.percentage.toFixed(1)}%` },
     { key: 'grade', header: 'Grade', render: (r) => r.grade },
-    { key: 'status', header: 'Result', render: (r) => r.passStatus },
+    {
+      key: 'status',
+      header: 'Result',
+      render: (r) => (
+        <span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${r.passStatus === 'Pass' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+          {r.passStatus}
+        </span>
+      ),
+    },
+    {
+      key: 'print',
+      header: 'Report Card',
+      render: (r) => (
+        <button
+          type="button"
+          onClick={() => setPrintResult(r)}
+          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          <Printer className="h-3.5 w-3.5" />
+          View / Print
+        </button>
+      ),
+    },
   ];
   return (
     <DashboardLayout
       expectedRole="parent"
-      title="Published Results & Marks"
-      subtitle="Official exam results published for your linked children"
+      title="Published Results & Report Cards"
+      subtitle="Only officially published results for your linked children are shown here"
     >
       <DataTable
         columns={cols}
@@ -388,6 +433,12 @@ export function ParentResultsPage() {
         emptyTitle="No published results"
         emptyDescription="Published examination results for your linked children will appear here."
       />
+      <PrintableResultModal
+        open={Boolean(printResult)}
+        onClose={() => setPrintResult(null)}
+        result={printResult}
+        school={schoolSettings}
+      />
     </DashboardLayout>
   );
 }
@@ -395,6 +446,7 @@ export function ParentResultsPage() {
 export function ParentFeesPage() {
   const { schoolSettings } = useAuth();
   const [rows, setRows] = useState<PaymentRecordDto[]>([]);
+  const [printBill, setPrintBill] = useState<PrintableBillData | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -418,12 +470,42 @@ export function ParentFeesPage() {
     { key: 'student', header: 'Child', render: (p) => p.studentName },
     { key: 'amount', header: 'Paid Amount', align: 'right', render: (p) => formatCurrency(p.amount, schoolSettings.currencyCode) },
     { key: 'date', header: 'Payment Date', render: (p) => formatDateShort(p.paidAt) },
+    {
+      key: 'print',
+      header: 'Receipt',
+      render: (p) => (
+        <button
+          type="button"
+          onClick={() =>
+            setPrintBill({
+              documentType: 'RECEIPT',
+              documentNo: p.receiptNo,
+              secondaryNo: p.invoiceNo,
+              date: p.paidAt,
+              studentName: p.studentName,
+              admissionNo: p.admissionNo,
+              className: p.className,
+              title: p.invoiceTitle || 'School Fee Payment',
+              grossAmount: p.amount,
+              paidAmount: p.amount,
+              paymentMethod: p.paymentMethod,
+              collectedByName: p.collectedByName,
+              status: p.isReversed ? 'Reversed' : 'Paid',
+            })
+          }
+          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          <Printer className="h-3.5 w-3.5" />
+          Print Receipt
+        </button>
+      ),
+    },
   ];
   return (
     <DashboardLayout
       expectedRole="parent"
       title="Fees & Payment History"
-      subtitle="Pending invoices and verified payment receipts for your linked children"
+      subtitle="Verified printable payment receipts for your linked children"
     >
       <DataTable
         columns={cols}
@@ -431,7 +513,13 @@ export function ParentFeesPage() {
         rowKey={(r) => r.id}
         isLoading={loading}
         emptyTitle="No fee payments recorded"
-        emptyDescription="Receipts and pending invoices for your linked children will appear here."
+        emptyDescription="Receipts for your linked children will appear here."
+      />
+      <PrintableBillModal
+        open={Boolean(printBill)}
+        onClose={() => setPrintBill(null)}
+        bill={printBill}
+        school={schoolSettings}
       />
     </DashboardLayout>
   );

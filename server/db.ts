@@ -104,7 +104,42 @@ export async function ensureBootstrapped(): Promise<void> {
 }
 
 export async function bootstrapDatabase(): Promise<void> {
-  // Verify connection & ensure default platform settings, plans, and SuperAdmin exist if DB is empty.
+  // Verify connection & apply idempotent schema extensions for branding, photos, class-subjects, and marks publishing.
+  const schemaStatements = [
+    `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "LogoUrl" text NULL`,
+    `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "PanNo" text NULL`,
+    `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "BillPrefix" text NOT NULL DEFAULT 'BILL'`,
+    `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "BillFormat" text NOT NULL DEFAULT 'standard'`,
+    `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "ResultFormat" text NOT NULL DEFAULT 'standard'`,
+    `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "ResultHeaderNote" text NULL`,
+    `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "PrincipalName" text NULL`,
+    `ALTER TABLE app_users ADD COLUMN IF NOT EXISTS "PhotoUrl" text NULL`,
+    `ALTER TABLE students ADD COLUMN IF NOT EXISTS "PhotoUrl" text NULL`,
+    `ALTER TABLE parents ADD COLUMN IF NOT EXISTS "PhotoUrl" text NULL`,
+    `ALTER TABLE employees ADD COLUMN IF NOT EXISTS "PhotoUrl" text NULL`,
+    `ALTER TABLE class_rooms ADD COLUMN IF NOT EXISTS "ClassTeacherEmployeeId" uuid NULL REFERENCES employees("Id") ON DELETE SET NULL`,
+    `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS "FullMarks" numeric(6,2) NOT NULL DEFAULT 100`,
+    `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS "PassMarks" numeric(6,2) NOT NULL DEFAULT 40`,
+    `ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "IsPublished" boolean NOT NULL DEFAULT false`,
+    `CREATE TABLE IF NOT EXISTS class_subjects (
+      "Id" uuid PRIMARY KEY,
+      "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
+      "ClassRoomId" uuid NOT NULL REFERENCES class_rooms("Id") ON DELETE CASCADE,
+      "SubjectId" uuid NOT NULL REFERENCES subjects("Id") ON DELETE CASCADE,
+      "FullMarks" numeric(6,2) NOT NULL DEFAULT 100,
+      "PassMarks" numeric(6,2) NOT NULL DEFAULT 40,
+      "CreatedAtUtc" timestamptz NOT NULL DEFAULT now(),
+      "UpdatedAtUtc" timestamptz NULL,
+      UNIQUE("ClassRoomId", "SubjectId")
+    )`,
+    `CREATE INDEX IF NOT EXISTS "IX_class_subjects_SchoolId_ClassRoomId" ON class_subjects("SchoolId", "ClassRoomId")`,
+    `CREATE INDEX IF NOT EXISTS "IX_exam_subjects_Exam_Class_Subject" ON exam_subjects("ExaminationId", "ClassRoomId", "SubjectId")`,
+  ];
+
+  for (const stmt of schemaStatements) {
+    await query(stmt);
+  }
+
   const now = new Date();
 
   const existingSettings = await queryOne<{ Id: string }>(
@@ -118,9 +153,9 @@ export async function bootstrapDatabase(): Promise<void> {
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         crypto.randomUUID(),
-        'Digital Administration Desk',
+        'School Management Platform',
         'support@schoolplatform.local',
-        'Digital Administration Desk',
+        'School Portal',
         8,
         true,
         false,

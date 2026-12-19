@@ -100,36 +100,49 @@ export function LoginPage() {
         {/* Left Navy Login Pane (#0a3b54) */}
         <div className="flex flex-1 flex-col justify-center bg-[#0a3b54] px-7 py-8 text-white sm:px-8 sm:py-10 lg:flex-[1_1_45%]">
           <div className="mb-8 text-center">
-            <div className="mx-auto mb-4 flex h-[72px] w-[72px] items-center justify-center rounded-full bg-[#0f4b6b] shadow-[0_8px_20px_-6px_rgba(0,0,0,0.3)] transition-transform duration-200">
-              <svg
-                width="36"
-                height="36"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-                className="text-[#7ab7f0]"
-              >
-                <path
-                  d="M12 3L2 8.5L12 14L22 8.5L12 3Z"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinejoin="round"
+            {schoolSettings.logoUrl ? (
+              <div className="mx-auto mb-4 flex h-[80px] w-[80px] items-center justify-center overflow-hidden rounded-full border-2 border-white/20 bg-white p-1.5 shadow-[0_8px_20px_-6px_rgba(0,0,0,0.3)]">
+                <img
+                  src={schoolSettings.logoUrl}
+                  alt={schoolSettings.schoolName}
+                  className="h-full w-full rounded-full object-contain"
                 />
-                <path
-                  d="M6 11V16.5C6 18.2 8.7 20 12 20C15.3 20 18 18.2 18 16.5V11"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </div>
+              </div>
+            ) : (
+              <div className="mx-auto mb-4 flex h-[72px] w-[72px] items-center justify-center rounded-full bg-[#0f4b6b] shadow-[0_8px_20px_-6px_rgba(0,0,0,0.3)] transition-transform duration-200">
+                <svg
+                  width="36"
+                  height="36"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                  className="text-[#7ab7f0]"
+                >
+                  <path
+                    d="M12 3L2 8.5L12 14L22 8.5L12 3Z"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M6 11V16.5C6 18.2 8.7 20 12 20C15.3 20 18 18.2 18 16.5V11"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </div>
+            )}
 
-            <h1 className="text-[0.85rem] font-bold tracking-[0.08em] text-[#7ab7f0] uppercase">
-              {schoolSettings.portalTitle}
-            </h1>
-            <h2 className="mt-1.5 text-[1.4rem] font-semibold tracking-[-0.02em] text-[#e2e8f0]">
+            <h1 className="text-[1.35rem] font-semibold tracking-[-0.02em] text-white">
               {schoolSettings.schoolName}
-            </h2>
+            </h1>
+            {schoolSettings.portalTitle &&
+              schoolSettings.portalTitle.toLowerCase() !== schoolSettings.schoolName.toLowerCase() && (
+                <p className="mt-1 text-[0.8rem] font-medium tracking-[0.06em] text-[#7ab7f0] uppercase">
+                  {schoolSettings.portalTitle}
+                </p>
+              )}
             <div className="mx-auto mt-3 h-[3px] w-[50px] rounded-[3px] bg-[#3b82f6] opacity-75" />
           </div>
 

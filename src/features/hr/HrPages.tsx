@@ -23,12 +23,14 @@ import { FormModal } from '../../components/common/FormModal';
 import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
 import { EmptyState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
+import { Avatar } from '../../components/common/Avatar';
 import {
   DatePickerField,
   FormField,
   SelectField,
   TextareaField,
 } from '../../components/forms/FormFields';
+import { ImageUploadField } from '../../components/forms/ImageUploadField';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useToastState } from '../../hooks/useToast';
 import { formatCount, formatDateShort } from '../../lib/formatters';
@@ -169,6 +171,8 @@ export function HrStaffDirectoryPage() {
   const [editTarget, setEditTarget] = useState<EmployeeDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EmployeeDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [editPhotoUrl, setEditPhotoUrl] = useState<string | null>(null);
 
   const {
     register,
@@ -221,6 +225,7 @@ export function HrStaffDirectoryPage() {
         email: values.email,
         joiningDate: values.joiningDate,
         employmentType: values.employmentType,
+        photoUrl,
         portalLogin:
           values.portalRoleChoice !== 'none'
             ? {
@@ -232,6 +237,7 @@ export function HrStaffDirectoryPage() {
             : undefined,
       });
       setModalOpen(false);
+      setPhotoUrl(null);
       reset({ employmentType: 'Full-Time', portalRoleChoice: 'none' });
       pushToast({
         variant: 'success',
@@ -249,6 +255,7 @@ export function HrStaffDirectoryPage() {
 
   const openEdit = (e: EmployeeDto) => {
     setEditTarget(e);
+    setEditPhotoUrl(e.photoUrl ?? null);
     editForm.reset({
       employeeCode: e.employeeCode,
       fullName: e.fullName,
@@ -265,7 +272,10 @@ export function HrStaffDirectoryPage() {
   const onUpdate = async (values: z.infer<typeof editEmployeeSchema>) => {
     if (!editTarget) return;
     try {
-      await hrService.updateEmployee(editTarget.id, values);
+      await hrService.updateEmployee(editTarget.id, {
+        ...values,
+        photoUrl: editPhotoUrl,
+      });
       setEditTarget(null);
       pushToast({ variant: 'success', title: 'Employee Updated' });
       void loadEmployees();
@@ -299,7 +309,16 @@ export function HrStaffDirectoryPage() {
 
   const cols: DataColumn<EmployeeDto>[] = [
     { key: 'code', header: 'Emp Code', render: (e) => <span className="font-mono text-xs">{e.employeeCode}</span> },
-    { key: 'name', header: 'Full Name', render: (e) => e.fullName },
+    {
+      key: 'name',
+      header: 'Full Name',
+      render: (e) => (
+        <div className="flex items-center gap-2.5">
+          <Avatar src={e.photoUrl} name={e.fullName} size="sm" />
+          <span className="font-medium text-slate-900">{e.fullName}</span>
+        </div>
+      ),
+    },
     { key: 'dept', header: 'Department', render: (e) => e.departmentName },
     { key: 'desig', header: 'Designation', render: (e) => e.designation },
     {
@@ -387,6 +406,12 @@ export function HrStaffDirectoryPage() {
 
       <FormModal isOpen={modalOpen} onClose={() => setModalOpen(false)} title="Register Employee" maxWidthClass="max-w-2xl">
         <form onSubmit={handleSubmit(onCreate)} className="space-y-4">
+          <ImageUploadField
+            label="Profile Photo"
+            value={photoUrl}
+            onChange={setPhotoUrl}
+            shape="circle"
+          />
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField id="emp-code" label="Employee Code" required registration={register('employeeCode')} error={errors.employeeCode} />
             <FormField id="emp-name" label="Full Name" required registration={register('fullName')} error={errors.fullName} />
@@ -443,6 +468,12 @@ export function HrStaffDirectoryPage() {
 
       <FormModal isOpen={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={`Edit Employee: ${editTarget?.fullName ?? ''}`} maxWidthClass="max-w-2xl">
         <form onSubmit={editForm.handleSubmit(onUpdate)} className="space-y-4">
+          <ImageUploadField
+            label="Profile Photo"
+            value={editPhotoUrl}
+            onChange={setEditPhotoUrl}
+            shape="circle"
+          />
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField id="eemp-code" label="Employee Code" required registration={editForm.register('employeeCode')} error={editForm.formState.errors.employeeCode} />
             <FormField id="eemp-name" label="Full Name" required registration={editForm.register('fullName')} error={editForm.formState.errors.fullName} />

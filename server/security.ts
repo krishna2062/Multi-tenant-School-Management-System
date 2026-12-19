@@ -330,6 +330,53 @@ export function assertUuid(value: string, label = 'identifier'): string {
   return value;
 }
 
+const SAFE_IMAGE_DATA_URL_REGEX =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\r\n]+$/;
+
+export function validateImageDataUrl(value: unknown, label = 'image'): string | null {
+  if (value === undefined || value === null) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+
+  if (raw.startsWith('data:')) {
+    if (raw.length > 750_000) {
+      throw new HttpError(
+        400,
+        `${label} is too large. Please upload a smaller image (max ~500KB).`,
+        'IMAGE_TOO_LARGE',
+      );
+    }
+    if (!SAFE_IMAGE_DATA_URL_REGEX.test(raw)) {
+      throw new HttpError(
+        400,
+        `Invalid ${label} format. Only PNG, JPG, WEBP, or GIF images are allowed.`,
+        'INVALID_IMAGE_FORMAT',
+      );
+    }
+    return raw;
+  }
+
+  if (raw.startsWith('https://') || raw.startsWith('http://')) {
+    if (raw.length > 1024) {
+      throw new HttpError(400, `${label} URL is too long.`, 'INVALID_IMAGE_URL');
+    }
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return raw;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  throw new HttpError(
+    400,
+    `Invalid ${label}. Upload a PNG/JPG/WEBP/GIF image or provide a valid https:// URL.`,
+    'INVALID_IMAGE_URL',
+  );
+}
+
 export function assertSafeCsrfOnCookieMutation(req: Request): void {
   const origin = req.headers.origin;
   const host = (req.headers['x-forwarded-host'] || req.headers.host || '')
@@ -364,6 +411,7 @@ export interface DbUserJoinedRow {
   Email: string;
   FullName: string;
   Phone: string | null;
+  PhotoUrl?: string | null;
   PasswordHash: string;
   Role: string;
   IsActive: boolean;
@@ -384,7 +432,7 @@ export function mapUserProfile(row: DbUserJoinedRow) {
     phone: row.Phone ?? undefined,
     role: roleKey,
     permissions: ROLE_PERMISSIONS[roleKey] ?? [],
-    avatarUrl: undefined,
+    avatarUrl: row.PhotoUrl ?? undefined,
     isActive: row.IsActive,
     mustChangePassword: row.MustChangePassword,
     lastLoginAt: row.LastLoginAtUtc

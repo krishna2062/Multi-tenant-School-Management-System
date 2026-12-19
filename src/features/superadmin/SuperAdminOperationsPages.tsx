@@ -597,9 +597,9 @@ export function SuperAdminSettingsPage() {
   } = useForm<z.infer<typeof platformSettingsSchema>>({
     resolver: zodResolver(platformSettingsSchema),
     defaultValues: {
-      platformName: 'Digital Administration Desk',
+      platformName: 'School Management Platform',
       supportEmail: '',
-      defaultPortalTitle: 'Digital Administration Desk',
+      defaultPortalTitle: 'School Portal',
       minPasswordLength: 8,
       requirePasswordChangeOnFirstLogin: true,
       maintenanceMode: false,

@@ -92,6 +92,13 @@ export interface SchoolSettingsDto {
   schoolName: string;
   portalTitle: string;
   tagline: string;
+  logoUrl?: string | null;
+  panNo?: string;
+  billPrefix?: string;
+  billFormat?: 'standard' | 'modern' | 'compact';
+  resultFormat?: 'standard' | 'detailed' | 'compact';
+  resultHeaderNote?: string;
+  principalName?: string;
   address: string;
   phone: string;
   email: string;

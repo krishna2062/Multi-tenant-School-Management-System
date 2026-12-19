@@ -11,6 +11,7 @@ import {
   mapUserProfile,
   requireAuth,
   requireRoles,
+  validateImageDataUrl,
   writeAuditLog,
 } from '../security.ts';
 
@@ -100,6 +101,13 @@ superAdminRouter.get(
       DateCalendarMode: string;
       ActiveSessionName: string;
       Status: string;
+      LogoUrl: string | null;
+      PanNo: string | null;
+      BillPrefix: string | null;
+      BillFormat: string | null;
+      ResultFormat: string | null;
+      ResultHeaderNote: string | null;
+      PrincipalName: string | null;
       CreatedAtUtc: Date;
       PrimaryAdminUsername: string | null;
       PrimaryAdminName: string | null;
@@ -110,7 +118,8 @@ superAdminRouter.get(
     }>(
       `SELECT s."Id", s."SchoolCode", s."SchoolName", s."PortalTitle", s."Address", s."Phone",
               s."Email", s."SubscriptionPlan", s."MaxStudents", s."DateCalendarMode",
-              s."ActiveSessionName", s."Status", s."CreatedAtUtc",
+              s."ActiveSessionName", s."Status", s."LogoUrl", s."PanNo", s."BillPrefix",
+              s."BillFormat", s."ResultFormat", s."ResultHeaderNote", s."PrincipalName", s."CreatedAtUtc",
               pa."Username" AS "PrimaryAdminUsername",
               pa."FullName" AS "PrimaryAdminName",
               pa."Email" AS "PrimaryAdminEmail",
@@ -136,7 +145,7 @@ superAdminRouter.get(
         id: s.Id,
         schoolCode: s.SchoolCode,
         schoolName: s.SchoolName,
-        portalTitle: s.PortalTitle,
+        portalTitle: s.PortalTitle || s.SchoolName,
         address: s.Address,
         phone: s.Phone,
         email: s.Email,
@@ -144,6 +153,13 @@ superAdminRouter.get(
         maxStudents: Number(s.MaxStudents),
         dateCalendarMode: s.DateCalendarMode === 'AD' ? 'AD' : 'BS',
         activeSessionName: s.ActiveSessionName,
+        logoUrl: s.LogoUrl ?? null,
+        panNo: s.PanNo ?? null,
+        billPrefix: s.BillPrefix || 'BILL',
+        billFormat: s.BillFormat || 'standard',
+        resultFormat: s.ResultFormat || 'standard',
+        resultHeaderNote: s.ResultHeaderNote ?? null,
+        principalName: s.PrincipalName ?? null,
         primaryAdminUsername: s.PrimaryAdminUsername ?? '—',
         primaryAdminName: s.PrimaryAdminName ?? 'Unassigned',
         primaryAdminEmail: s.PrimaryAdminEmail ?? '—',
@@ -181,9 +197,28 @@ superAdminRouter.post(
     const adminPhone = body.adminPhone ? String(body.adminPhone).trim() : null;
     const adminPassword = String(body.adminPassword ?? '');
     const mustChangePassword = Boolean(body.mustChangePassword);
+    const logoUrl = validateImageDataUrl(body.logoUrl, 'School logo');
+    const panNo = body.panNo ? String(body.panNo).trim() : null;
+    const billPrefix =
+      String(body.billPrefix ?? 'BILL')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9-]/g, '')
+        .slice(0, 16) || 'BILL';
+    const billFormat = ['standard', 'modern', 'compact'].includes(String(body.billFormat ?? ''))
+      ? String(body.billFormat)
+      : 'standard';
+    const resultFormat = ['standard', 'detailed', 'compact'].includes(String(body.resultFormat ?? ''))
+      ? String(body.resultFormat)
+      : 'standard';
+    const resultHeaderNote = body.resultHeaderNote ? String(body.resultHeaderNote).trim() : null;
+    const principalName = body.principalName ? String(body.principalName).trim() : null;
 
     if (!schoolCode || !schoolName || !adminUsername || !adminPassword) {
       throw new HttpError(400, 'School code, school name, admin username, and admin password are required.', 'VALIDATION_ERROR');
+    }
+    if (!logoUrl) {
+      throw new HttpError(400, 'School logo is required when registering a school.', 'LOGO_REQUIRED');
     }
 
     const existingSchool = await queryOne<{ Id: string }>(
@@ -215,14 +250,15 @@ superAdminRouter.post(
         `INSERT INTO school_tenants (
           "Id", "SchoolCode", "SchoolName", "PortalTitle", "Tagline", "Address", "Phone", "Email",
           "CurrencyCode", "DateCalendarMode", "ActiveSessionName", "SubscriptionPlan", "MaxStudents",
-          "Status", "CreatedAtUtc"
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'Active',$14)`,
+          "Status", "LogoUrl", "PanNo", "BillPrefix", "BillFormat", "ResultFormat", "ResultHeaderNote",
+          "PrincipalName", "CreatedAtUtc"
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'Active',$14,$15,$16,$17,$18,$19,$20,$21)`,
         [
           schoolId,
           schoolCode,
           schoolName,
-          portalTitle || 'Digital Administration Desk',
-          'Multi-Role School Management Platform',
+          portalTitle || schoolName,
+          'School Management Portal',
           address,
           phone,
           email,
@@ -231,6 +267,13 @@ superAdminRouter.post(
           activeSessionName,
           subscriptionPlan,
           maxStudents,
+          logoUrl,
+          panNo,
+          billPrefix,
+          billFormat,
+          resultFormat,
+          resultHeaderNote,
+          principalName,
           now,
         ],
         client,
@@ -284,7 +327,7 @@ superAdminRouter.post(
       id: schoolId,
       schoolCode,
       schoolName,
-      portalTitle: portalTitle || 'Digital Administration Desk',
+      portalTitle: portalTitle || schoolName,
       address,
       phone,
       email,
@@ -292,6 +335,13 @@ superAdminRouter.post(
       maxStudents,
       dateCalendarMode,
       activeSessionName,
+      logoUrl,
+      panNo,
+      billPrefix,
+      billFormat,
+      resultFormat,
+      resultHeaderNote,
+      principalName,
       primaryAdminUsername: adminUsername,
       primaryAdminName: adminFullName,
       primaryAdminEmail: adminEmail,
@@ -330,6 +380,31 @@ superAdminRouter.put(
     const maxStudents = Number(body.maxStudents) || 1000;
     const dateCalendarMode = body.dateCalendarMode === 'AD' ? 'AD' : 'BS';
     const activeSessionName = String(body.activeSessionName ?? '').trim();
+    const hasLogoField = Object.prototype.hasOwnProperty.call(body, 'logoUrl');
+    const validatedLogo = hasLogoField ? validateImageDataUrl(body.logoUrl, 'School logo') : null;
+    const panNo = body.panNo !== undefined ? String(body.panNo ?? '').trim() || null : undefined;
+    const billPrefix =
+      body.billPrefix !== undefined
+        ? String(body.billPrefix ?? '')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9-]/g, '')
+            .slice(0, 16) || 'BILL'
+        : undefined;
+    const billFormat = ['standard', 'modern', 'compact'].includes(String(body.billFormat ?? ''))
+      ? String(body.billFormat)
+      : undefined;
+    const resultFormat = ['standard', 'detailed', 'compact'].includes(String(body.resultFormat ?? ''))
+      ? String(body.resultFormat)
+      : undefined;
+    const resultHeaderNote =
+      body.resultHeaderNote !== undefined
+        ? String(body.resultHeaderNote ?? '').trim() || null
+        : undefined;
+    const principalName =
+      body.principalName !== undefined
+        ? String(body.principalName ?? '').trim() || null
+        : undefined;
     const now = new Date();
     const actor = req.currentUser!;
 
@@ -338,11 +413,19 @@ superAdminRouter.put(
         `UPDATE school_tenants
             SET "SchoolName" = $1, "PortalTitle" = $2, "Address" = $3, "Phone" = $4,
                 "Email" = $5, "SubscriptionPlan" = $6, "MaxStudents" = $7,
-                "DateCalendarMode" = $8, "ActiveSessionName" = $9, "UpdatedAtUtc" = $10
-          WHERE "Id" = $11`,
+                "DateCalendarMode" = $8, "ActiveSessionName" = $9,
+                "LogoUrl" = CASE WHEN $10 THEN $11 ELSE "LogoUrl" END,
+                "PanNo" = CASE WHEN $12 THEN $13 ELSE "PanNo" END,
+                "BillPrefix" = COALESCE($14, "BillPrefix"),
+                "BillFormat" = COALESCE($15, "BillFormat"),
+                "ResultFormat" = COALESCE($16, "ResultFormat"),
+                "ResultHeaderNote" = CASE WHEN $17 THEN $18 ELSE "ResultHeaderNote" END,
+                "PrincipalName" = CASE WHEN $19 THEN $20 ELSE "PrincipalName" END,
+                "UpdatedAtUtc" = $21
+          WHERE "Id" = $22`,
         [
           schoolName,
-          portalTitle,
+          portalTitle || schoolName,
           address,
           phone,
           email,
@@ -350,6 +433,17 @@ superAdminRouter.put(
           maxStudents,
           dateCalendarMode,
           activeSessionName,
+          hasLogoField,
+          validatedLogo,
+          panNo !== undefined,
+          panNo ?? null,
+          billPrefix ?? null,
+          billFormat ?? null,
+          resultFormat ?? null,
+          resultHeaderNote !== undefined,
+          resultHeaderNote ?? null,
+          principalName !== undefined,
+          principalName ?? null,
           now,
           schoolId,
         ],
@@ -390,11 +484,24 @@ superAdminRouter.put(
       [schoolId],
     );
 
+    const reloaded = await queryOne<{
+      LogoUrl: string | null;
+      PanNo: string | null;
+      BillPrefix: string | null;
+      BillFormat: string | null;
+      ResultFormat: string | null;
+      ResultHeaderNote: string | null;
+      PrincipalName: string | null;
+    }>(
+      'SELECT "LogoUrl", "PanNo", "BillPrefix", "BillFormat", "ResultFormat", "ResultHeaderNote", "PrincipalName" FROM school_tenants WHERE "Id" = $1',
+      [schoolId],
+    );
+
     res.json({
       id: schoolId,
       schoolCode: existing.SchoolCode,
       schoolName,
-      portalTitle,
+      portalTitle: portalTitle || schoolName,
       address,
       phone,
       email,
@@ -402,6 +509,13 @@ superAdminRouter.put(
       maxStudents,
       dateCalendarMode,
       activeSessionName,
+      logoUrl: reloaded?.LogoUrl ?? null,
+      panNo: reloaded?.PanNo ?? null,
+      billPrefix: reloaded?.BillPrefix || 'BILL',
+      billFormat: reloaded?.BillFormat || 'standard',
+      resultFormat: reloaded?.ResultFormat || 'standard',
+      resultHeaderNote: reloaded?.ResultHeaderNote ?? null,
+      principalName: reloaded?.PrincipalName ?? null,
       primaryAdminUsername: stats?.PrimaryAdminUsername ?? '—',
       primaryAdminName: stats?.PrimaryAdminName ?? 'Unassigned',
       primaryAdminEmail: stats?.PrimaryAdminEmail ?? '—',

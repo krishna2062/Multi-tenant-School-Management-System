@@ -26,6 +26,7 @@ export const studentsService = {
     guardianName: string;
     guardianPhone: string;
     guardianEmail?: string;
+    photoUrl?: string | null;
     studentPortalLogin?: {
       username: string;
       email: string;
@@ -60,6 +61,7 @@ export const studentsService = {
       rollNo: string;
       guardianName: string;
       guardianPhone: string;
+      photoUrl?: string | null;
       status: 'Active' | 'Transferred' | 'Graduated' | 'Archived';
     },
   ): Promise<StudentDto> {
@@ -112,6 +114,7 @@ export const studentsService = {
     phone: string;
     email: string;
     occupation?: string;
+    photoUrl?: string | null;
     portalLogin?: {
       username: string;
       password: string;
@@ -128,6 +131,7 @@ export const studentsService = {
       phone: string;
       email: string;
       occupation?: string;
+      photoUrl?: string | null;
     },
   ): Promise<ParentDto> {
     const res = await axiosClient.put<ParentDto>(`/parents/${parentId}`, payload);

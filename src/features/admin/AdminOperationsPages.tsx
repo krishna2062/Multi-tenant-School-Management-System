@@ -13,9 +13,12 @@ import {
   CreditCard,
   FileSpreadsheet,
   KeyRound,
+  LayoutGrid,
+  List,
   NotebookPen,
   Pencil,
   Plus,
+  Printer,
   RefreshCw,
   Trash2,
   TrendingDown,
@@ -30,12 +33,18 @@ import { EmptyState } from '../../components/common/StateViews';
 import { FormModal } from '../../components/common/FormModal';
 import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
 import { ToastContainer } from '../../components/common/ToastContainer';
+import { Avatar } from '../../components/common/Avatar';
+import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
+import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
+import { PrintableResultModal } from '../../components/print/PrintableResultModal';
 import {
   DatePickerField,
   FormField,
   SelectField,
   TextareaField,
 } from '../../components/forms/FormFields';
+import { ImageUploadField } from '../../components/forms/ImageUploadField';
+import { MarksEntryPanel } from '../shared/MarksEntryPanel';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useToastState } from '../../hooks/useToast';
 import { academicsService } from '../../services/academicsService';
@@ -50,6 +59,7 @@ import type {
   ClassRoomDto,
   EmployeeDto,
   ExaminationDto,
+  ExamResultDto,
   ExpenseRecordDto,
   FinanceSummaryDto,
   HomeworkDto,
@@ -253,6 +263,8 @@ export function AdminParentsPage() {
   const [editTarget, setEditTarget] = useState<ParentDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ParentDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [editPhotoUrl, setEditPhotoUrl] = useState<string | null>(null);
 
   const {
     register,
@@ -297,12 +309,14 @@ export function AdminParentsPage() {
         phone: values.phone,
         email: values.email,
         occupation: values.occupation,
+        photoUrl,
         portalLogin: {
           username: values.username,
           password: values.password,
         },
       });
       setModalOpen(false);
+      setPhotoUrl(null);
       reset();
       pushToast({
         variant: 'success',
@@ -321,6 +335,7 @@ export function AdminParentsPage() {
 
   const openEdit = (p: ParentDto) => {
     setEditTarget(p);
+    setEditPhotoUrl(p.photoUrl ?? null);
     editForm.reset({
       fullName: p.fullName,
       phone: p.phone,
@@ -332,7 +347,10 @@ export function AdminParentsPage() {
   const onUpdateParent = async (values: z.infer<typeof parentEditSchema>) => {
     if (!editTarget) return;
     try {
-      await studentsService.updateParent(editTarget.id, values);
+      await studentsService.updateParent(editTarget.id, {
+        ...values,
+        photoUrl: editPhotoUrl,
+      });
       setEditTarget(null);
       pushToast({ variant: 'success', title: 'Parent Profile Updated' });
       void loadParents();
@@ -365,7 +383,16 @@ export function AdminParentsPage() {
   };
 
   const cols: DataColumn<ParentDto>[] = [
-    { key: 'fullName', header: 'Parent / Guardian', render: (p) => p.fullName },
+    {
+      key: 'fullName',
+      header: 'Parent / Guardian',
+      render: (p) => (
+        <div className="flex items-center gap-2.5">
+          <Avatar src={p.photoUrl} name={p.fullName} size="sm" />
+          <span className="font-medium text-slate-900">{p.fullName}</span>
+        </div>
+      ),
+    },
     { key: 'phone', header: 'Phone', render: (p) => p.phone },
     { key: 'email', header: 'Email', render: (p) => p.email },
     { key: 'children', header: 'Linked Children', align: 'right', render: (p) => p.linkedStudentCount },
@@ -432,6 +459,7 @@ export function AdminParentsPage() {
         subtitle="School Admin creates the guardian profile and Parent Portal username & password"
       >
         <form onSubmit={handleSubmit(onRegisterParent)} className="space-y-4">
+          <ImageUploadField label="Parent Profile Photo" value={photoUrl} onChange={setPhotoUrl} shape="circle" />
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField id="pr-name" label="Guardian Full Name" required registration={register('fullName')} error={errors.fullName} />
             <FormField id="pr-phone" label="Phone Number" required registration={register('phone')} error={errors.phone} />
@@ -472,6 +500,7 @@ export function AdminParentsPage() {
         title={`Edit Parent: ${editTarget?.fullName ?? ''}`}
       >
         <form onSubmit={editForm.handleSubmit(onUpdateParent)} className="space-y-4">
+          <ImageUploadField label="Parent Profile Photo" value={editPhotoUrl} onChange={setEditPhotoUrl} shape="circle" />
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField id="ep-name" label="Guardian Full Name" required registration={editForm.register('fullName')} error={editForm.formState.errors.fullName} />
             <FormField id="ep-phone" label="Phone Number" required registration={editForm.register('phone')} error={editForm.formState.errors.phone} />
@@ -517,6 +546,8 @@ export function AdminTeachersPage() {
   const [loginTarget, setLoginTarget] = useState<EmployeeDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EmployeeDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [editPhotoUrl, setEditPhotoUrl] = useState<string | null>(null);
 
   const {
     register,
@@ -575,6 +606,7 @@ export function AdminTeachersPage() {
         email: values.email,
         joiningDate: values.joiningDate,
         employmentType: values.employmentType,
+        photoUrl,
         portalLogin: {
           username: values.username,
           password: values.password,
@@ -582,6 +614,7 @@ export function AdminTeachersPage() {
         },
       });
       setModalOpen(false);
+      setPhotoUrl(null);
       reset({
         departmentName: 'Academics',
         designation: 'Teacher',
@@ -604,6 +637,7 @@ export function AdminTeachersPage() {
 
   const openEdit = (e: EmployeeDto) => {
     setEditTarget(e);
+    setEditPhotoUrl(e.photoUrl ?? null);
     editForm.reset({
       employeeCode: e.employeeCode,
       fullName: e.fullName,
@@ -659,6 +693,7 @@ export function AdminTeachersPage() {
     try {
       await hrService.updateEmployee(editTarget.id, {
         ...values,
+        photoUrl: editPhotoUrl,
         portalRole: values.portalRole ? values.portalRole : undefined,
       });
       setEditTarget(null);
@@ -694,7 +729,16 @@ export function AdminTeachersPage() {
 
   const cols: DataColumn<EmployeeDto>[] = [
     { key: 'code', header: 'Code', render: (e) => <span className="font-mono text-xs">{e.employeeCode}</span> },
-    { key: 'name', header: 'Name', render: (e) => <span className="font-medium text-slate-900">{e.fullName}</span> },
+    {
+      key: 'name',
+      header: 'Name',
+      render: (e) => (
+        <div className="flex items-center gap-2.5">
+          <Avatar src={e.photoUrl} name={e.fullName} size="sm" />
+          <span className="font-medium text-slate-900">{e.fullName}</span>
+        </div>
+      ),
+    },
     { key: 'dept', header: 'Department', render: (e) => e.departmentName },
     { key: 'designation', header: 'Designation', render: (e) => e.designation },
     {
@@ -783,6 +827,7 @@ export function AdminTeachersPage() {
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={handleSubmit(onRegisterTeacher)} className="space-y-4">
+          <ImageUploadField label="Teacher Profile Photo" value={photoUrl} onChange={setPhotoUrl} shape="circle" />
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField id="t-code" label="Teacher / Employee Code" required registration={register('employeeCode')} error={errors.employeeCode} />
             <FormField id="t-name" label="Full Name" required registration={register('fullName')} error={errors.fullName} />
@@ -839,6 +884,7 @@ export function AdminTeachersPage() {
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={editForm.handleSubmit(onUpdateTeacher)} className="space-y-4">
+          <ImageUploadField label="Teacher Profile Photo" value={editPhotoUrl} onChange={setEditPhotoUrl} shape="circle" />
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField id="et-code" label="Teacher / Employee Code" required registration={editForm.register('employeeCode')} error={editForm.formState.errors.employeeCode} />
             <FormField id="et-name" label="Full Name" required registration={editForm.register('fullName')} error={editForm.formState.errors.fullName} />
@@ -1035,6 +1081,9 @@ export function AdminTimetablePage() {
   const [sections, setSections] = useState<SectionDto[]>([]);
   const [subjects, setSubjects] = useState<SubjectDto[]>([]);
   const [teachers, setTeachers] = useState<EmployeeDto[]>([]);
+  const [viewMode, setViewMode] = useState<'list' | 'table'>('list');
+  const [filterClassId, setFilterClassId] = useState('');
+  const [filterTeacherId, setFilterTeacherId] = useState('');
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -1044,7 +1093,7 @@ export function AdminTimetablePage() {
 
   const form = useForm<z.infer<typeof timetableSchema>>({
     resolver: zodResolver(timetableSchema),
-    defaultValues: { dayOfWeek: 0, startTime: '09:00', endTime: '09:45', roomNo: '101' },
+    defaultValues: { dayOfWeek: 0, startTime: '09:00', endTime: '10:00', roomNo: '101' },
   });
 
   const loadData = useCallback(async () => {
@@ -1052,7 +1101,7 @@ export function AdminTimetablePage() {
     setApiError(null);
     try {
       const [slots, cls, secs, subs, emps] = await Promise.all([
-        academicsService.listTimetable(),
+        academicsService.listTimetable({ scope: 'all' }),
         academicsService.listClasses(),
         academicsService.listSections(),
         academicsService.listSubjects(),
@@ -1074,28 +1123,45 @@ export function AdminTimetablePage() {
     void loadData();
   }, [loadData]);
 
+  const filteredRows = useMemo(
+    () =>
+      rows.filter((r) => {
+        if (filterClassId && r.classId !== filterClassId) return false;
+        if (filterTeacherId && r.teacherEmployeeId !== filterTeacherId) return false;
+        return true;
+      }),
+    [filterClassId, filterTeacherId, rows],
+  );
+
   const openCreate = () => {
     setEditTarget(null);
+    const defaultClass = filterClassId || classes[0]?.id || '';
+    const defaultSec =
+      sections.find((s) => !defaultClass || s.classId === defaultClass)?.id ?? sections[0]?.id ?? '';
     form.reset({
       dayOfWeek: 0,
       startTime: '09:00',
-      endTime: '09:45',
-      classId: classes[0]?.id ?? '',
-      sectionId: sections[0]?.id ?? '',
+      endTime: '10:00',
+      classId: defaultClass,
+      sectionId: defaultSec,
       subjectId: subjects[0]?.id ?? '',
-      teacherEmployeeId: teachers[0]?.id ?? '',
+      teacherEmployeeId: filterTeacherId || teachers[0]?.id || '',
       roomNo: '101',
     });
     setModalOpen(true);
   };
 
   const openEdit = (slot: TimetableSlotDto) => {
-    const matchedClass = classes.find((c) => c.name === slot.className);
+    const matchedClass = classes.find((c) => c.id === slot.classId || c.name === slot.className);
     const matchedSection = sections.find(
-      (s) => s.name === slot.sectionName && (!matchedClass || s.classId === matchedClass.id),
+      (s) =>
+        s.id === slot.sectionId ||
+        (s.name === slot.sectionName && (!matchedClass || s.classId === matchedClass.id)),
     );
-    const matchedSubject = subjects.find((s) => s.name === slot.subjectName);
-    const matchedTeacher = teachers.find((t) => t.fullName === slot.teacherName);
+    const matchedSubject = subjects.find((s) => s.id === slot.subjectId || s.name === slot.subjectName);
+    const matchedTeacher = teachers.find(
+      (t) => t.id === slot.teacherEmployeeId || t.fullName === slot.teacherName,
+    );
 
     setEditTarget(slot);
     form.reset({
@@ -1112,6 +1178,22 @@ export function AdminTimetablePage() {
   };
 
   const onSave = async (values: z.infer<typeof timetableSchema>) => {
+    const [sh, sm] = values.startTime.split(':').map(Number);
+    const [eh, em] = values.endTime.split(':').map(Number);
+    if (
+      Number.isNaN(sh) ||
+      Number.isNaN(sm) ||
+      Number.isNaN(eh) ||
+      Number.isNaN(em) ||
+      eh * 60 + em - (sh * 60 + sm) < 60
+    ) {
+      pushToast({
+        variant: 'error',
+        title: 'Minimum 1 Hour Required',
+        description: 'Each class period must be at least 60 minutes long (e.g. 09:00 to 10:00).',
+      });
+      return;
+    }
     try {
       if (editTarget) {
         await academicsService.updateTimetableSlot(editTarget.id, values);
@@ -1158,7 +1240,20 @@ export function AdminTimetablePage() {
 
   const cols: DataColumn<TimetableSlotDto>[] = [
     { key: 'day', header: 'Day', render: (t) => t.dayLabel },
-    { key: 'time', header: 'Time', render: (t) => `${t.startTime} - ${t.endTime}` },
+    {
+      key: 'time',
+      header: 'Time (Duration)',
+      render: (t) => (
+        <span className="tabular-nums">
+          {t.startTime} - {t.endTime}
+          {t.durationMinutes ? (
+            <span className="ml-1.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              {t.durationMinutes} min
+            </span>
+          ) : null}
+        </span>
+      ),
+    },
     { key: 'class', header: 'Class / Section', render: (t) => `${t.className} · ${t.sectionName}` },
     { key: 'subject', header: 'Subject', render: (t) => t.subjectName },
     { key: 'teacher', header: 'Teacher', render: (t) => t.teacherName },
@@ -1193,7 +1288,7 @@ export function AdminTimetablePage() {
     <DashboardLayout
       expectedRole="admin"
       title="Class Routine & Timetable"
-      subtitle="Weekly teaching periods across classes, sections, and assigned teachers"
+      subtitle="Assign multiple classes & subjects per teacher with minimum 1-hour periods and automatic overlap protection"
       actions={
         <button
           type="button"
@@ -1205,16 +1300,75 @@ export function AdminTimetablePage() {
         </button>
       }
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        error={apiError}
-        onRetry={() => void loadData()}
-        emptyTitle="No timetable slots configured"
-        emptyDescription="Assign weekly schedule periods once classes, subjects, and teachers exist."
-      />
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={filterClassId}
+            onChange={(e) => setFilterClassId(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+          >
+            <option value="">All Classes</option>
+            {classes.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={filterTeacherId}
+            onChange={(e) => setFilterTeacherId(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+          >
+            <option value="">All Teachers</option>
+            {teachers.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.fullName}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+          <button
+            type="button"
+            onClick={() => setViewMode('list')}
+            className={`inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium ${
+              viewMode === 'list' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            <List className="h-3.5 w-3.5" />
+            List
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('table')}
+            className={`inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium ${
+              viewMode === 'table' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            Weekly Table
+          </button>
+        </div>
+      </div>
+
+      {viewMode === 'table' ? (
+        <WeeklyTimetableTable
+          slots={filteredRows}
+          mode={filterTeacherId && !filterClassId ? 'teacher' : filterClassId && !filterTeacherId ? 'student' : 'admin'}
+          emptyMessage="No timetable slots match the selected filter."
+        />
+      ) : (
+        <DataTable
+          columns={cols}
+          rows={filteredRows}
+          rowKey={(r) => r.id}
+          isLoading={loading}
+          error={apiError}
+          onRetry={() => void loadData()}
+          emptyTitle="No timetable slots configured"
+          emptyDescription="Assign weekly schedule periods (minimum 1 hour each) once classes, subjects, and teachers exist."
+        />
+      )}
 
       <FormModal
         isOpen={modalOpen}
@@ -1223,6 +1377,7 @@ export function AdminTimetablePage() {
           setEditTarget(null);
         }}
         title={editTarget ? 'Edit Timetable Slot' : 'Add Timetable Slot'}
+        subtitle="Minimum 1 hour (60 min) per class period. Teachers can teach multiple classes and subjects."
         maxWidthClass="max-w-xl"
       >
         <form onSubmit={form.handleSubmit(onSave)} className="space-y-4">
@@ -1235,8 +1390,8 @@ export function AdminTimetablePage() {
               registration={form.register('dayOfWeek', { valueAsNumber: true })}
               error={form.formState.errors.dayOfWeek}
             />
-            <FormField id="tt-start" label="Start Time" required placeholder="09:00" registration={form.register('startTime')} error={form.formState.errors.startTime} />
-            <FormField id="tt-end" label="End Time" required placeholder="09:45" registration={form.register('endTime')} error={form.formState.errors.endTime} />
+            <FormField id="tt-start" label="Start Time" type="time" required registration={form.register('startTime')} error={form.formState.errors.startTime} />
+            <FormField id="tt-end" label="End Time" type="time" required registration={form.register('endTime')} error={form.formState.errors.endTime} />
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <SelectField
@@ -1300,9 +1455,14 @@ export function AdminTimetablePage() {
 }
 
 export function AdminExamsPage() {
+  const { schoolSettings } = useAuth();
   const { toasts, pushToast, dismissToast } = useToastState();
+  const [activeTab, setActiveTab] = useState<'exams' | 'marks' | 'results'>('exams');
   const [rows, setRows] = useState<ExaminationDto[]>([]);
+  const [results, setResults] = useState<ExamResultDto[]>([]);
+  const [printResult, setPrintResult] = useState<ExamResultDto | null>(null);
   const [loading, setLoading] = useState(false);
+  const [resultsLoading, setResultsLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<ExaminationDto | null>(null);
@@ -1328,9 +1488,21 @@ export function AdminExamsPage() {
     }
   }, []);
 
+  const loadResults = useCallback(async () => {
+    setResultsLoading(true);
+    try {
+      setResults(await examsService.listResults({}));
+    } catch {
+      setResults([]);
+    } finally {
+      setResultsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadExams();
-  }, [loadExams]);
+    void loadResults();
+  }, [loadExams, loadResults]);
 
   const openCreate = () => {
     setEditTarget(null);
@@ -1375,6 +1547,7 @@ export function AdminExamsPage() {
       await examsService.publishResults(exam.id);
       pushToast({ variant: 'success', title: 'Results Published', description: `${exam.name} is now visible to students & parents.` });
       void loadExams();
+      void loadResults();
     } catch (err) {
       pushToast({
         variant: 'error',
@@ -1392,6 +1565,7 @@ export function AdminExamsPage() {
       setDeleteTarget(null);
       pushToast({ variant: 'success', title: 'Examination Deleted' });
       void loadExams();
+      void loadResults();
     } catch (err) {
       pushToast({
         variant: 'error',
@@ -1444,11 +1618,55 @@ export function AdminExamsPage() {
     },
   ];
 
+  const resultCols: DataColumn<ExamResultDto>[] = [
+    {
+      key: 'student',
+      header: 'Student',
+      render: (r) => (
+        <div className="flex items-center gap-2.5">
+          <Avatar src={r.studentPhotoUrl} name={r.studentName} size="sm" />
+          <div>
+            <div className="font-medium text-slate-900">{r.studentName}</div>
+            <div className="text-[11px] text-slate-500">
+              {r.className}{r.sectionName ? ` · ${r.sectionName}` : ''} · {r.admissionNo}
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    { key: 'exam', header: 'Examination', render: (r) => r.examinationName },
+    { key: 'marks', header: 'Total Marks', align: 'right', render: (r) => `${r.totalMarks} / ${r.maxTotalMarks}` },
+    { key: 'pct', header: 'Percentage / Grade', align: 'right', render: (r) => `${r.percentage.toFixed(1)}% (${r.grade})` },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (r) => (
+        <span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${r.isPublished ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+          {r.isPublished ? 'Published' : 'Draft'} · {r.passStatus}
+        </span>
+      ),
+    },
+    {
+      key: 'print',
+      header: 'Report Card',
+      render: (r) => (
+        <button
+          type="button"
+          onClick={() => setPrintResult(r)}
+          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          <Printer className="h-3.5 w-3.5" />
+          View / Print
+        </button>
+      ),
+    },
+  ];
+
   return (
     <DashboardLayout
       expectedRole="admin"
       title="Examinations & Results"
-      subtitle="Configure exam schedules, review marks, and publish official student results"
+      subtitle="Configure exams, manually enter marks per class, publish results, and print official report cards"
       actions={
         <button
           type="button"
@@ -1460,16 +1678,61 @@ export function AdminExamsPage() {
         </button>
       }
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        error={apiError}
-        onRetry={() => void loadExams()}
-        emptyTitle="No examinations scheduled"
-        emptyDescription="Create an examination schedule to enable teacher marks entry and result publishing."
-      />
+      <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1">
+        {(
+          [
+            { id: 'exams', label: `Examinations (${rows.length})` },
+            { id: 'marks', label: 'Marks Entry & Publish' },
+            { id: 'results', label: `Results & Print (${results.length})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              activeTab === tab.id ? 'bg-[#0a3b54] text-white' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'exams' && (
+        <DataTable
+          columns={cols}
+          rows={rows}
+          rowKey={(r) => r.id}
+          isLoading={loading}
+          error={apiError}
+          onRetry={() => void loadExams()}
+          emptyTitle="No examinations scheduled"
+          emptyDescription="Create an examination schedule to enable teacher marks entry and result publishing."
+        />
+      )}
+
+      {activeTab === 'marks' && (
+        <MarksEntryPanel
+          role="admin"
+          onToast={(toast) => pushToast(toast)}
+          onPublished={() => {
+            void loadExams();
+            void loadResults();
+          }}
+        />
+      )}
+
+      {activeTab === 'results' && (
+        <DataTable
+          columns={resultCols}
+          rows={results}
+          rowKey={(r) => r.id}
+          isLoading={resultsLoading}
+          emptyTitle="No results entered yet"
+          emptyDescription="Enter marks under the Marks Entry & Publish tab to generate report cards."
+        />
+      )}
 
       <FormModal
         isOpen={modalOpen}
@@ -1508,6 +1771,13 @@ export function AdminExamsPage() {
           </div>
         </form>
       </FormModal>
+
+      <PrintableResultModal
+        open={Boolean(printResult)}
+        onClose={() => setPrintResult(null)}
+        result={printResult}
+        school={schoolSettings}
+      />
 
       <ConfirmationDialog
         isOpen={Boolean(deleteTarget)}
@@ -1763,6 +2033,7 @@ export function AdminFinancePage() {
   const [editExpenseTarget, setEditExpenseTarget] = useState<ExpenseRecordDto | null>(null);
   const [deleteExpenseTarget, setDeleteExpenseTarget] = useState<ExpenseRecordDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [printBill, setPrintBill] = useState<PrintableBillData | null>(null);
 
   const createForm = useForm<z.infer<typeof createInvoiceSchema>>({
     resolver: zodResolver(createInvoiceSchema),
@@ -2054,6 +2325,31 @@ export function AdminFinancePage() {
               Collect
             </button>
           )}
+          <button
+            type="button"
+            onClick={() =>
+              setPrintBill({
+                documentType: 'INVOICE',
+                documentNo: i.invoiceNo,
+                date: new Date().toISOString().slice(0, 10),
+                dueDate: i.dueDate,
+                studentName: i.studentName,
+                admissionNo: i.admissionNo,
+                className: i.className,
+                title: i.title,
+                grossAmount: i.grossAmount,
+                discountAmount: i.discountAmount,
+                netAmount: i.netAmount,
+                paidAmount: i.paidAmount,
+                balanceAmount: i.balanceAmount,
+                status: i.status,
+              })
+            }
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Printer className="h-3 w-3" />
+            Print Bill
+          </button>
           <button
             type="button"
             onClick={() => openEdit(i)}
@@ -2433,6 +2729,12 @@ export function AdminFinancePage() {
         onCancel={() => setDeleteExpenseTarget(null)}
         onConfirm={() => void onDeleteExpense()}
       />
+      <PrintableBillModal
+        open={Boolean(printBill)}
+        onClose={() => setPrintBill(null)}
+        bill={printBill}
+        school={schoolSettings}
+      />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
@@ -2691,6 +2993,8 @@ export function AdminHrPage() {
   const [loginTarget, setLoginTarget] = useState<EmployeeDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EmployeeDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [editPhotoUrl, setEditPhotoUrl] = useState<string | null>(null);
 
   const createForm = useForm<z.infer<typeof staffRegisterSchema>>({
     resolver: zodResolver(staffRegisterSchema),
@@ -2752,6 +3056,7 @@ export function AdminHrPage() {
       password: '',
       mustChangePassword: true,
     });
+    setPhotoUrl(null);
     setCreateOpen(true);
   };
 
@@ -2782,6 +3087,7 @@ export function AdminHrPage() {
         email: values.email,
         joiningDate: values.joiningDate,
         employmentType: values.employmentType,
+        photoUrl,
         portalLogin:
           values.portalRoleChoice !== 'none'
             ? {
@@ -2816,6 +3122,7 @@ export function AdminHrPage() {
 
   const openEdit = (e: EmployeeDto) => {
     setEditTarget(e);
+    setEditPhotoUrl(e.photoUrl ?? null);
     editForm.reset({
       employeeCode: e.employeeCode,
       fullName: e.fullName,
@@ -2835,6 +3142,7 @@ export function AdminHrPage() {
     try {
       await hrService.updateEmployee(editTarget.id, {
         ...values,
+        photoUrl: editPhotoUrl,
         portalRole: values.portalRole ? values.portalRole : undefined,
       });
       setEditTarget(null);
@@ -2906,7 +3214,16 @@ export function AdminHrPage() {
 
   const cols: DataColumn<EmployeeDto>[] = [
     { key: 'code', header: 'Emp Code', render: (e) => <span className="font-mono text-xs">{e.employeeCode}</span> },
-    { key: 'name', header: 'Staff Name', render: (e) => <span className="font-medium text-slate-900">{e.fullName}</span> },
+    {
+      key: 'name',
+      header: 'Staff Name',
+      render: (e) => (
+        <div className="flex items-center gap-2.5">
+          <Avatar src={e.photoUrl} name={e.fullName} size="sm" />
+          <span className="font-medium text-slate-900">{e.fullName}</span>
+        </div>
+      ),
+    },
     { key: 'dept', header: 'Department', render: (e) => e.departmentName },
     { key: 'desig', header: 'Designation', render: (e) => e.designation },
     {
@@ -3021,6 +3338,7 @@ export function AdminHrPage() {
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={createForm.handleSubmit(onCreateStaff)} className="space-y-4">
+          <ImageUploadField label="Staff Profile Photo" value={photoUrl} onChange={setPhotoUrl} shape="circle" />
           <div className="grid gap-4 sm:grid-cols-2">
             <SelectField
               id="chr-portalRole"
@@ -3179,6 +3497,7 @@ export function AdminHrPage() {
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={editForm.handleSubmit(onUpdate)} className="space-y-4">
+          <ImageUploadField label="Staff Profile Photo" value={editPhotoUrl} onChange={setEditPhotoUrl} shape="circle" />
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField id="ahr-code" label="Employee Code" required registration={editForm.register('employeeCode')} error={editForm.formState.errors.employeeCode} />
             <FormField id="ahr-name" label="Full Name" required registration={editForm.register('fullName')} error={editForm.formState.errors.fullName} />

@@ -14,6 +14,13 @@ export interface CreateSchoolWithAdminPayload {
   schoolCode: string;
   schoolName: string;
   portalTitle: string;
+  logoUrl: string;
+  panNo?: string;
+  billPrefix?: string;
+  billFormat?: 'standard' | 'modern' | 'compact';
+  resultFormat?: 'standard' | 'detailed' | 'compact';
+  resultHeaderNote?: string;
+  principalName?: string;
   address: string;
   phone: string;
   email: string;
@@ -57,6 +64,13 @@ export const superAdminService = {
     payload: {
       schoolName: string;
       portalTitle: string;
+      logoUrl?: string | null;
+      panNo?: string;
+      billPrefix?: string;
+      billFormat?: 'standard' | 'modern' | 'compact';
+      resultFormat?: 'standard' | 'detailed' | 'compact';
+      resultHeaderNote?: string;
+      principalName?: string;
       address: string;
       phone: string;
       email: string;

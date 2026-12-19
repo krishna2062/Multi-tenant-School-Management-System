@@ -10,6 +10,7 @@ import {
   requireAuth,
   requireRoles,
   requireSchoolId,
+  validateImageDataUrl,
 } from '../security.ts';
 
 function toDateStr(val: Date | string): string {
@@ -74,12 +75,13 @@ studentsRouter.get(
       RollNo: string;
       GuardianName: string;
       GuardianPhone: string;
+      PhotoUrl: string | null;
       Status: string;
     }>(
       `SELECT s."Id", s."UserId", u."Username" AS "PortalUsername",
               s."AdmissionNo", s."FirstName", s."LastName", s."Gender",
               s."DateOfBirth", c."Name" AS "ClassName", sec."Name" AS "SectionName",
-              s."RollNo", s."GuardianName", s."GuardianPhone", s."Status"
+              s."RollNo", s."GuardianName", s."GuardianPhone", s."PhotoUrl", s."Status"
          FROM students s
          JOIN class_rooms c ON c."Id" = s."ClassRoomId"
          JOIN sections sec ON sec."Id" = s."SectionId"
@@ -106,6 +108,7 @@ studentsRouter.get(
         rollNo: s.RollNo,
         guardianName: s.GuardianName,
         guardianPhone: s.GuardianPhone,
+        photoUrl: s.PhotoUrl ?? null,
         status: s.Status,
       })),
       totalCount,
@@ -133,6 +136,7 @@ studentsRouter.post(
     const guardianName = String(body.guardianName ?? '').trim();
     const guardianPhone = String(body.guardianPhone ?? '').trim();
     const guardianEmail = body.guardianEmail ? String(body.guardianEmail).trim() : null;
+    const photoUrl = validateImageDataUrl(body.photoUrl, 'Student photo');
 
     const dup = await queryOne<{ Id: string }>(
       'SELECT "Id" FROM students WHERE "SchoolId" = $1 AND "AdmissionNo" = $2 LIMIT 1',
@@ -208,9 +212,9 @@ studentsRouter.post(
         const sHash = await hashPassword(sPassword);
         await query(
           `INSERT INTO app_users (
-            "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName",
+            "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "PhotoUrl",
             "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedByUserId", "CreatedAtUtc"
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,'Student',true,true,$8,$9)`,
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Student',true,true,$9,$10)`,
           [
             studentUserId,
             schoolId,
@@ -218,6 +222,7 @@ studentsRouter.post(
             norm,
             String(stLogin.email ?? `${sUsername}@student.local`).trim(),
             `${firstName} ${lastName}`,
+            photoUrl,
             sHash,
             actor.userId,
             now,
@@ -230,8 +235,8 @@ studentsRouter.post(
         `INSERT INTO students (
           "Id", "SchoolId", "UserId", "ClassRoomId", "SectionId", "AdmissionNo",
           "FirstName", "LastName", "Gender", "DateOfBirth", "RollNo",
-          "GuardianName", "GuardianPhone", "Status", "CreatedAtUtc"
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11,$12,$13,'Active',$14)`,
+          "GuardianName", "GuardianPhone", "PhotoUrl", "Status", "CreatedAtUtc"
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11,$12,$13,$14,'Active',$15)`,
         [
           studentId,
           schoolId,
@@ -246,6 +251,7 @@ studentsRouter.post(
           rollNo,
           guardianName,
           guardianPhone,
+          photoUrl,
           now,
         ],
         client,
@@ -368,6 +374,7 @@ studentsRouter.post(
       rollNo,
       guardianName,
       guardianPhone,
+      photoUrl,
       status: 'Active',
     });
   }),
@@ -416,6 +423,8 @@ studentsRouter.put(
     )
       ? String(body.status)
       : existing.Status;
+    const hasPhotoField = Object.prototype.hasOwnProperty.call(body, 'photoUrl');
+    const photoUrl = hasPhotoField ? validateImageDataUrl(body.photoUrl, 'Student photo') : null;
     const now = new Date();
 
     const result = await withTransaction(async (client) => {
@@ -453,8 +462,10 @@ studentsRouter.put(
         `UPDATE students
             SET "AdmissionNo" = $1, "FirstName" = $2, "LastName" = $3, "Gender" = $4,
                 "DateOfBirth" = $5::date, "ClassRoomId" = $6, "SectionId" = $7, "RollNo" = $8,
-                "GuardianName" = $9, "GuardianPhone" = $10, "Status" = $11, "UpdatedAtUtc" = $12
-          WHERE "Id" = $13 AND "SchoolId" = $14`,
+                "GuardianName" = $9, "GuardianPhone" = $10, "Status" = $11,
+                "PhotoUrl" = CASE WHEN $12 THEN $13 ELSE "PhotoUrl" END,
+                "UpdatedAtUtc" = $14
+          WHERE "Id" = $15 AND "SchoolId" = $16`,
         [
           admissionNo,
           firstName,
@@ -467,6 +478,8 @@ studentsRouter.put(
           guardianName,
           guardianPhone,
           status,
+          hasPhotoField,
+          photoUrl,
           now,
           studentId,
           schoolId,
@@ -478,16 +491,29 @@ studentsRouter.put(
       if (existing.UserId) {
         const linked = await queryOne<{ Username: string }>(
           `UPDATE app_users
-              SET "FullName" = $1, "UpdatedAtUtc" = $2
-            WHERE "Id" = $3 AND "SchoolId" = $4
+              SET "FullName" = $1,
+                  "PhotoUrl" = CASE WHEN $2 THEN $3 ELSE "PhotoUrl" END,
+                  "UpdatedAtUtc" = $4
+            WHERE "Id" = $5 AND "SchoolId" = $6
             RETURNING "Username"`,
-          [`${firstName} ${lastName}`, now, existing.UserId, schoolId],
+          [`${firstName} ${lastName}`, hasPhotoField, photoUrl, now, existing.UserId, schoolId],
           client,
         );
         portalUsername = linked?.Username ?? null;
       }
 
-      return { className: cls.Name, sectionName: sec.Name, portalUsername };
+      const saved = await queryOne<{ PhotoUrl: string | null }>(
+        'SELECT "PhotoUrl" FROM students WHERE "Id" = $1',
+        [studentId],
+        client,
+      );
+
+      return {
+        className: cls.Name,
+        sectionName: sec.Name,
+        portalUsername,
+        photoUrl: saved?.PhotoUrl ?? null,
+      };
     });
 
     res.json({
@@ -505,6 +531,7 @@ studentsRouter.put(
       rollNo,
       guardianName,
       guardianPhone,
+      photoUrl: result.photoUrl,
       status,
     });
   }),
@@ -730,10 +757,11 @@ parentsRouter.get(
       FullName: string;
       Phone: string;
       Email: string;
+      PhotoUrl: string | null;
       Occupation: string | null;
       LinkedStudentCount: string;
     }>(
-      `SELECT p."Id", p."FullName", p."Phone", p."Email", p."Occupation",
+      `SELECT p."Id", p."FullName", p."Phone", p."Email", p."PhotoUrl", p."Occupation",
               (SELECT COUNT(*) FROM student_parents sp WHERE sp."ParentId" = p."Id")::text AS "LinkedStudentCount"
          FROM parents p
          ${whereClause}
@@ -748,6 +776,7 @@ parentsRouter.get(
         fullName: p.FullName,
         phone: p.Phone,
         email: p.Email,
+        photoUrl: p.PhotoUrl ?? null,
         occupation: p.Occupation ?? undefined,
         linkedStudentCount: Number(p.LinkedStudentCount),
       })),
@@ -769,6 +798,7 @@ parentsRouter.post(
     const phone = String(body.phone ?? '').trim();
     const email = String(body.email ?? '').trim();
     const occupation = body.occupation ? String(body.occupation).trim() : null;
+    const photoUrl = validateImageDataUrl(body.photoUrl, 'Parent photo');
     const now = new Date();
     const parentId = crypto.randomUUID();
     const actor = req.currentUser!;
@@ -790,18 +820,18 @@ parentsRouter.post(
         const hash = await hashPassword(String(body.portalLogin.password ?? ''));
         await query(
           `INSERT INTO app_users (
-            "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "Phone",
+            "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "Phone", "PhotoUrl",
             "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedByUserId", "CreatedAtUtc"
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Parent',true,true,$9,$10)`,
-          [userId, schoolId, username, norm, email, fullName, phone, hash, actor.userId, now],
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Parent',true,true,$10,$11)`,
+          [userId, schoolId, username, norm, email, fullName, phone, photoUrl, hash, actor.userId, now],
           client,
         );
       }
 
       await query(
-        `INSERT INTO parents ("Id", "SchoolId", "UserId", "FullName", "Phone", "Email", "Occupation", "CreatedAtUtc")
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [parentId, schoolId, userId, fullName, phone, email, occupation, now],
+        `INSERT INTO parents ("Id", "SchoolId", "UserId", "FullName", "Phone", "Email", "PhotoUrl", "Occupation", "CreatedAtUtc")
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [parentId, schoolId, userId, fullName, phone, email, photoUrl, occupation, now],
         client,
       );
     });
@@ -811,6 +841,7 @@ parentsRouter.post(
       fullName,
       phone,
       email,
+      photoUrl,
       occupation: occupation ?? undefined,
       linkedStudentCount: 0,
     });
@@ -828,16 +859,32 @@ parentsRouter.put(
     const phone = String(body.phone ?? '').trim();
     const email = String(body.email ?? '').trim();
     const occupation = body.occupation ? String(body.occupation).trim() : null;
+    const hasPhotoField = Object.prototype.hasOwnProperty.call(body, 'photoUrl');
+    const photoUrl = hasPhotoField ? validateImageDataUrl(body.photoUrl, 'Parent photo') : null;
+    const now = new Date();
 
-    const updated = await queryOne<{ Id: string }>(
+    const updated = await queryOne<{ Id: string; UserId: string | null; PhotoUrl: string | null }>(
       `UPDATE parents
-          SET "FullName" = $1, "Phone" = $2, "Email" = $3, "Occupation" = $4, "UpdatedAtUtc" = $5
-        WHERE "Id" = $6 AND "SchoolId" = $7
-        RETURNING "Id"`,
-      [fullName, phone, email, occupation, new Date(), parentId, schoolId],
+          SET "FullName" = $1, "Phone" = $2, "Email" = $3, "Occupation" = $4,
+              "PhotoUrl" = CASE WHEN $5 THEN $6 ELSE "PhotoUrl" END,
+              "UpdatedAtUtc" = $7
+        WHERE "Id" = $8 AND "SchoolId" = $9
+        RETURNING "Id", "UserId", "PhotoUrl"`,
+      [fullName, phone, email, occupation, hasPhotoField, photoUrl, now, parentId, schoolId],
     );
     if (!updated) {
       throw new HttpError(404, 'Parent record not found.', 'NOT_FOUND');
+    }
+
+    if (updated.UserId) {
+      await query(
+        `UPDATE app_users
+            SET "FullName" = $1, "Phone" = $2, "Email" = $3,
+                "PhotoUrl" = CASE WHEN $4 THEN $5 ELSE "PhotoUrl" END,
+                "UpdatedAtUtc" = $6
+          WHERE "Id" = $7 AND "SchoolId" = $8`,
+        [fullName, phone, email, hasPhotoField, photoUrl, now, updated.UserId, schoolId],
+      );
     }
 
     const countRow = await queryOne<{ count: string }>(
@@ -850,6 +897,7 @@ parentsRouter.put(
       fullName,
       phone,
       email,
+      photoUrl: updated.PhotoUrl ?? null,
       occupation: occupation ?? undefined,
       linkedStudentCount: Number(countRow?.count ?? 0),
     });
@@ -902,12 +950,13 @@ parentsRouter.get(
       ClassName: string;
       SectionName: string;
       RollNo: string;
+      PhotoUrl: string | null;
       AttTotal: string;
       AttPresent: string;
       PendingFeeAmount: string;
     }>(
       `SELECT st."Id" AS "StudentId", st."AdmissionNo", st."FirstName", st."LastName",
-              c."Name" AS "ClassName", sec."Name" AS "SectionName", st."RollNo",
+              c."Name" AS "ClassName", sec."Name" AS "SectionName", st."RollNo", st."PhotoUrl",
               (SELECT COUNT(*) FROM attendance_records a WHERE a."StudentId" = st."Id")::text AS "AttTotal",
               (SELECT COUNT(*) FROM attendance_records a WHERE a."StudentId" = st."Id" AND a."Status" IN ('Present','Late'))::text AS "AttPresent",
               COALESCE((SELECT SUM(i."BalanceAmount") FROM student_fee_invoices i WHERE i."StudentId" = st."Id" AND i."Status" <> 'Void'), 0)::text AS "PendingFeeAmount"
@@ -931,6 +980,7 @@ parentsRouter.get(
           className: r.ClassName,
           sectionName: r.SectionName,
           rollNo: r.RollNo,
+          photoUrl: r.PhotoUrl ?? null,
           attendanceRate: total > 0 ? Math.round((present * 1000) / total) / 10 : null,
           pendingFeeAmount: Number(r.PendingFeeAmount),
         };

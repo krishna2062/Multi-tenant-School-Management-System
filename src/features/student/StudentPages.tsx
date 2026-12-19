@@ -6,10 +6,10 @@ import { z } from 'zod';
 import {
   Award,
   BookOpen,
-  CalendarClock,
   ClipboardCheck,
   NotebookPen,
   Plus,
+  Printer,
   Wallet,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
@@ -18,6 +18,9 @@ import { DataTable, type DataColumn } from '../../components/tables/DataTable';
 import { FormModal } from '../../components/common/FormModal';
 import { EmptyState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
+import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
+import { PrintableResultModal } from '../../components/print/PrintableResultModal';
+import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
 import { DatePickerField, FormField, TextareaField } from '../../components/forms/FormFields';
 import { useToastState } from '../../hooks/useToast';
 import { formatCount, formatCurrency, formatDateShort, formatPercent } from '../../lib/formatters';
@@ -140,52 +143,46 @@ export function StudentDashboardPage() {
         />
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        {routine.length === 0 ? (
-          <EmptyState
-            icon={<CalendarClock className="h-5 w-5" />}
-            title="No routine classes loaded"
-            description="Your personal class routine will display here once scheduled."
-          />
-        ) : (
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-slate-900">Class Routine Preview</h3>
-            <ul className="divide-y divide-slate-100">
-              {routine.slice(0, 5).map((slot) => (
-                <li key={slot.id} className="flex items-center justify-between py-2 text-xs">
-                  <span className="font-medium text-slate-800">
-                    {slot.dayLabel} · {slot.subjectName}
-                  </span>
-                  <span className="text-slate-500 tabular-nums">
-                    {slot.startTime} - {slot.endTime}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {results.length === 0 ? (
-          <EmptyState
-            icon={<Award className="h-5 w-5" />}
-            title="No published exam results"
-            description="Only examinations officially published by Administration appear in your result card."
-          />
-        ) : (
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-slate-900">Published Results</h3>
-            <ul className="divide-y divide-slate-100">
-              {results.slice(0, 5).map((res) => (
-                <li key={res.id} className="flex items-center justify-between py-2 text-xs">
-                  <span className="font-medium text-slate-800">{res.examinationName}</span>
-                  <span className="font-semibold text-[#0a3b54] tabular-nums">
-                    {res.percentage.toFixed(1)}% ({res.grade})
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-900">Weekly Class Routine Table</h3>
+          <Link to="/student/routine" className="text-xs font-semibold text-[#3b82f6] hover:underline">
+            View Full Routine →
+          </Link>
+        </div>
+        <WeeklyTimetableTable
+          slots={routine}
+          mode="student"
+          emptyMessage="Your class routine table will appear here once scheduled by your school."
+        />
       </div>
+
+      {results.length === 0 ? (
+        <EmptyState
+          icon={<Award className="h-5 w-5" />}
+          title="No published exam results"
+          description="Only examinations officially published for your account appear here."
+        />
+      ) : (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900">My Published Results</h3>
+            <Link to="/student/exams" className="text-xs font-semibold text-[#3b82f6] hover:underline">
+              Open Report Cards →
+            </Link>
+          </div>
+          <ul className="divide-y divide-slate-100">
+            {results.slice(0, 5).map((res) => (
+              <li key={res.id} className="flex items-center justify-between py-2 text-xs">
+                <span className="font-medium text-slate-800">{res.examinationName}</span>
+                <span className="font-semibold text-[#0a3b54] tabular-nums">
+                  {res.percentage.toFixed(1)}% ({res.grade}) · {res.passStatus}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </DashboardLayout>
   );
 }
@@ -258,29 +255,25 @@ export function StudentRoutinePage() {
     void loadRoutine();
   }, [loadRoutine]);
 
-  const cols: DataColumn<TimetableSlotDto>[] = [
-    { key: 'day', header: 'Day', render: (t) => t.dayLabel },
-    { key: 'time', header: 'Time', render: (t) => `${t.startTime} - ${t.endTime}` },
-    { key: 'subject', header: 'Subject', render: (t) => t.subjectName },
-    { key: 'teacher', header: 'Teacher', render: (t) => t.teacherName },
-    { key: 'room', header: 'Room', render: (t) => t.roomNo },
-  ];
   return (
     <DashboardLayout
       expectedRole="student"
-      title="Class Routine"
-      subtitle="Weekly class schedule for your enrolled section"
+      title="Class Routine Table"
+      subtitle="Weekly timetable showing time range, duration, subject, teacher name, and room number"
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        error={apiError}
-        onRetry={() => void loadRoutine()}
-        emptyTitle="No timetable available"
-        emptyDescription="Your section's weekly class schedule will appear here once published."
-      />
+      {loading ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+          Loading class routine...
+        </div>
+      ) : apiError ? (
+        <EmptyState title="Failed to load class routine" description={apiError} />
+      ) : (
+        <WeeklyTimetableTable
+          slots={rows}
+          mode="student"
+          emptyMessage="Your class routine table will appear here once published by Administration."
+        />
+      )}
     </DashboardLayout>
   );
 }
@@ -379,7 +372,9 @@ export function StudentHomeworkPage() {
 }
 
 export function StudentExamsResultsPage() {
+  const { schoolSettings } = useAuth();
   const [rows, setRows] = useState<ExamResultDto[]>([]);
+  const [printResult, setPrintResult] = useState<ExamResultDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
@@ -403,14 +398,36 @@ export function StudentExamsResultsPage() {
     { key: 'exam', header: 'Examination', render: (r) => r.examinationName },
     { key: 'marks', header: 'Marks', align: 'right', render: (r) => `${r.totalMarks} / ${r.maxTotalMarks}` },
     { key: 'pct', header: 'Percentage', align: 'right', render: (r) => `${r.percentage.toFixed(1)}%` },
-    { key: 'grade', header: 'Grade', render: (r) => r.grade },
-    { key: 'status', header: 'Result', render: (r) => r.passStatus },
+    { key: 'grade', header: 'Grade / GPA', render: (r) => `${r.grade}${(r.gpa ?? 0) > 0 ? ` (${r.gpa?.toFixed(2)})` : ''}` },
+    {
+      key: 'status',
+      header: 'Result',
+      render: (r) => (
+        <span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${r.passStatus === 'Pass' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+          {r.passStatus}
+        </span>
+      ),
+    },
+    {
+      key: 'print',
+      header: 'Report Card',
+      render: (r) => (
+        <button
+          type="button"
+          onClick={() => setPrintResult(r)}
+          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          <Printer className="h-3.5 w-3.5" />
+          View / Print
+        </button>
+      ),
+    },
   ];
   return (
     <DashboardLayout
       expectedRole="student"
-      title="Exam Schedule & Published Results"
-      subtitle="Official examination dates and published personal mark sheets"
+      title="My Published Results"
+      subtitle="Only your own officially published examination report cards are displayed here"
     >
       <DataTable
         columns={cols}
@@ -422,6 +439,12 @@ export function StudentExamsResultsPage() {
         emptyTitle="No published results"
         emptyDescription="Published examination results strictly for your student account will appear here."
       />
+      <PrintableResultModal
+        open={Boolean(printResult)}
+        onClose={() => setPrintResult(null)}
+        result={printResult}
+        school={schoolSettings}
+      />
     </DashboardLayout>
   );
 }
@@ -429,6 +452,7 @@ export function StudentExamsResultsPage() {
 export function StudentFeesPage() {
   const { schoolSettings } = useAuth();
   const [rows, setRows] = useState<StudentFeeInvoiceDto[]>([]);
+  const [printBill, setPrintBill] = useState<PrintableBillData | null>(null);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
@@ -455,12 +479,43 @@ export function StudentFeesPage() {
     { key: 'net', header: 'Amount', align: 'right', render: (i) => formatCurrency(i.netAmount, schoolSettings.currencyCode) },
     { key: 'bal', header: 'Balance', align: 'right', render: (i) => formatCurrency(i.balanceAmount, schoolSettings.currencyCode) },
     { key: 'status', header: 'Status', render: (i) => i.status },
+    {
+      key: 'print',
+      header: 'Bill',
+      render: (i) => (
+        <button
+          type="button"
+          onClick={() =>
+            setPrintBill({
+              documentType: 'INVOICE',
+              documentNo: i.invoiceNo,
+              date: new Date().toISOString().slice(0, 10),
+              dueDate: i.dueDate,
+              studentName: i.studentName,
+              admissionNo: i.admissionNo,
+              className: i.className,
+              title: i.title,
+              grossAmount: i.grossAmount,
+              discountAmount: i.discountAmount,
+              netAmount: i.netAmount,
+              paidAmount: i.paidAmount,
+              balanceAmount: i.balanceAmount,
+              status: i.status,
+            })
+          }
+          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          <Printer className="h-3.5 w-3.5" />
+          Print Bill
+        </button>
+      ),
+    },
   ];
   return (
     <DashboardLayout
       expectedRole="student"
       title="Fee Status & Receipts"
-      subtitle="Your personal fee invoices and payment history"
+      subtitle="Your personal fee invoices and printable school bills"
     >
       <DataTable
         columns={cols}
@@ -471,6 +526,12 @@ export function StudentFeesPage() {
         onRetry={() => void loadFees()}
         emptyTitle="No fee invoices"
         emptyDescription="Invoices billed to your student account will appear here."
+      />
+      <PrintableBillModal
+        open={Boolean(printBill)}
+        onClose={() => setPrintBill(null)}
+        bill={printBill}
+        school={schoolSettings}
       />
     </DashboardLayout>
   );

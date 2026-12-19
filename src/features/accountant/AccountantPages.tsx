@@ -20,6 +20,7 @@ import {
   Pencil,
   Percent,
   Plus,
+  Printer,
   Receipt,
   Trash2,
   TrendingDown,
@@ -34,6 +35,7 @@ import { FormModal } from '../../components/common/FormModal';
 import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
 import { EmptyState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
+import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
 import { DatePickerField, FormField, SelectField } from '../../components/forms/FormFields';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useToastState } from '../../hooks/useToast';
@@ -552,6 +554,7 @@ export function AccountantStudentFeesPage() {
   const [payTarget, setPayTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [printBill, setPrintBill] = useState<PrintableBillData | null>(null);
 
   const createForm = useForm<z.infer<typeof createInvoiceSchema>>({
     resolver: zodResolver(createInvoiceSchema),
@@ -770,6 +773,31 @@ export function AccountantStudentFeesPage() {
           )}
           <button
             type="button"
+            onClick={() =>
+              setPrintBill({
+                documentType: 'INVOICE',
+                documentNo: i.invoiceNo,
+                date: new Date().toISOString().slice(0, 10),
+                dueDate: i.dueDate,
+                studentName: i.studentName,
+                admissionNo: i.admissionNo,
+                className: i.className,
+                title: i.title,
+                grossAmount: i.grossAmount,
+                discountAmount: i.discountAmount,
+                netAmount: i.netAmount,
+                paidAmount: i.paidAmount,
+                balanceAmount: i.balanceAmount,
+                status: i.status,
+              })
+            }
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Printer className="h-3 w-3" />
+            Print Bill
+          </button>
+          <button
+            type="button"
             onClick={() => openEdit(i)}
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
@@ -928,6 +956,12 @@ export function AccountantStudentFeesPage() {
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void onDelete()}
       />
+      <PrintableBillModal
+        open={Boolean(printBill)}
+        onClose={() => setPrintBill(null)}
+        bill={printBill}
+        school={schoolSettings}
+      />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
@@ -1036,6 +1070,7 @@ export function AccountantCollectionPage() {
 export function AccountantPaymentsPage() {
   const { schoolSettings } = useAuth();
   const [rows, setRows] = useState<PaymentRecordDto[]>([]);
+  const [printBill, setPrintBill] = useState<PrintableBillData | null>(null);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
@@ -1062,12 +1097,42 @@ export function AccountantPaymentsPage() {
     { key: 'amt', header: 'Amount', align: 'right', render: (p) => formatCurrency(p.amount, schoolSettings.currencyCode) },
     { key: 'method', header: 'Method', render: (p) => p.paymentMethod },
     { key: 'date', header: 'Date', render: (p) => formatDateShort(p.paidAt) },
+    {
+      key: 'print',
+      header: 'Receipt',
+      render: (p) => (
+        <button
+          type="button"
+          onClick={() =>
+            setPrintBill({
+              documentType: 'RECEIPT',
+              documentNo: p.receiptNo,
+              secondaryNo: p.invoiceNo,
+              date: p.paidAt,
+              studentName: p.studentName,
+              admissionNo: p.admissionNo,
+              className: p.className,
+              title: p.invoiceTitle || 'School Fee Payment',
+              grossAmount: p.amount,
+              paidAmount: p.amount,
+              paymentMethod: p.paymentMethod,
+              collectedByName: p.collectedByName,
+              status: p.isReversed ? 'Reversed' : 'Paid',
+            })
+          }
+          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          <Printer className="h-3.5 w-3.5" />
+          Print Receipt
+        </button>
+      ),
+    },
   ];
   return (
     <DashboardLayout
       expectedRole="accountant"
       title="Payments & Receipts"
-      subtitle="Immutable payment history and reversal audit trail"
+      subtitle="Immutable payment history, reversal audit trail, and printable school receipts"
     >
       <DataTable
         columns={cols}
@@ -1077,7 +1142,13 @@ export function AccountantPaymentsPage() {
         error={apiError}
         onRetry={() => void loadPayments()}
         emptyTitle="No payment receipts recorded"
-        emptyDescription="Every collected payment generates a sequential receipt entry here."
+        emptyDescription="Every collected payment generates a sequential printable receipt entry here."
+      />
+      <PrintableBillModal
+        open={Boolean(printBill)}
+        onClose={() => setPrintBill(null)}
+        bill={printBill}
+        school={schoolSettings}
       />
     </DashboardLayout>
   );

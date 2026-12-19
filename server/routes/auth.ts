@@ -81,7 +81,7 @@ authRouter.post(
     const normalized = username.toUpperCase();
     const user = await queryOne<DbUserJoinedRow>(
       `SELECT u."Id", u."SchoolId", s."SchoolCode", s."SchoolName", s."Status" AS "SchoolStatus",
-              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone",
+              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone", u."PhotoUrl",
               u."PasswordHash", u."Role", u."IsActive", u."MustChangePassword", u."LastLoginAtUtc"
          FROM app_users u
          LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
@@ -180,7 +180,7 @@ authRouter.post(
 
     const user = await queryOne<DbUserJoinedRow>(
       `SELECT u."Id", u."SchoolId", s."SchoolCode", s."SchoolName", s."Status" AS "SchoolStatus",
-              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone",
+              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone", u."PhotoUrl",
               u."PasswordHash", u."Role", u."IsActive", u."MustChangePassword", u."LastLoginAtUtc"
          FROM app_users u
          LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
@@ -275,7 +275,7 @@ authRouter.get(
     const userId = req.currentUser?.userId;
     const user = await queryOne<DbUserJoinedRow>(
       `SELECT u."Id", u."SchoolId", s."SchoolCode", s."SchoolName", s."Status" AS "SchoolStatus",
-              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone",
+              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone", u."PhotoUrl",
               u."PasswordHash", u."Role", u."IsActive", u."MustChangePassword", u."LastLoginAtUtc"
          FROM app_users u
          LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"

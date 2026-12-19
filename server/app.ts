@@ -17,7 +17,7 @@ import { HttpError } from './security.ts';
 export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', true);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '5mb' }));
   app.use(cookieParser());
 
   app.get('/api/v1/health', async (_req: Request, res: Response, next: NextFunction) => {

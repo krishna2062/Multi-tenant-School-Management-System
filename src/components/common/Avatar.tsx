@@ -1,0 +1,55 @@
+import React from 'react';
+
+interface AvatarProps {
+  src?: string | null;
+  name: string;
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  shape?: 'circle' | 'rounded';
+  className?: string;
+}
+
+const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
+  xs: 'h-6 w-6 text-[10px]',
+  sm: 'h-8 w-8 text-xs',
+  md: 'h-10 w-10 text-sm',
+  lg: 'h-12 w-12 text-base',
+  xl: 'h-16 w-16 text-lg',
+};
+
+function getInitials(name: string): string {
+  const parts = name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+export const Avatar: React.FC<AvatarProps> = ({
+  src,
+  name,
+  size = 'sm',
+  shape = 'circle',
+  className = '',
+}) => {
+  const shapeClass = shape === 'circle' ? 'rounded-full' : 'rounded-xl';
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt={name}
+        className={`shrink-0 border border-slate-200 bg-white object-cover ${SIZE_CLASSES[size]} ${shapeClass} ${className}`}
+      />
+    );
+  }
+  return (
+    <div
+      className={`inline-flex shrink-0 items-center justify-center border border-emerald-200 bg-emerald-50 font-semibold text-emerald-700 ${SIZE_CLASSES[size]} ${shapeClass} ${className}`}
+      aria-label={name}
+      title={name}
+    >
+      {getInitials(name)}
+    </div>
+  );
+};

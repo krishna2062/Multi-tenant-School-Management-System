@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ChevronDown, LogOut, UserCircle } from 'lucide-react';
 import type { UserProfile } from '../../types/auth';
 import { ROLE_PORTALS } from '../../lib/rbac';
+import { Avatar } from '../common/Avatar';
 
 interface ProfileDropdownProps {
   user: UserProfile;
@@ -39,14 +40,12 @@ export function ProfileDropdown({
         aria-expanded={open}
         className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left transition-colors hover:bg-slate-50"
       >
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0a3b54] text-xs font-semibold text-white">
-          {user.fullName
-            .split(' ')
-            .map((part) => part[0])
-            .slice(0, 2)
-            .join('')
-            .toUpperCase()}
-        </div>
+        <Avatar
+          src={user.avatarUrl}
+          name={user.fullName}
+          size="sm"
+          className="border-[#0a3b54]/20"
+        />
         <div className="hidden min-w-0 sm:block">
           <p className="max-w-[130px] truncate text-xs font-semibold text-slate-900">
             {user.fullName}

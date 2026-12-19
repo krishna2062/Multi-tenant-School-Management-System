@@ -11,6 +11,7 @@ import {
   NotebookPen,
   Pencil,
   Plus,
+  Printer,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
@@ -22,6 +23,11 @@ import { FormModal } from '../../components/common/FormModal';
 import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
 import { EmptyState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
+import { Avatar } from '../../components/common/Avatar';
+import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
+import { PrintableResultModal } from '../../components/print/PrintableResultModal';
+import { MarksEntryPanel } from '../shared/MarksEntryPanel';
+import { useAuth } from '../auth/AuthContext';
 import {
   DatePickerField,
   FormField,
@@ -42,6 +48,7 @@ import type {
   ClassRoomDto,
   DashboardMetricsDto,
   ExaminationDto,
+  ExamResultDto,
   HomeworkDto,
   LeaveRequestDto,
   NoticeDto,
@@ -69,6 +76,7 @@ const leaveSchema = z.object({
 
 export function TeacherDashboardPage() {
   const [metrics, setMetrics] = useState<DashboardMetricsDto | null>(null);
+  const [allSlots, setAllSlots] = useState<TimetableSlotDto[]>([]);
   const [todaySlots, setTodaySlots] = useState<TimetableSlotDto[]>([]);
 
   useEffect(() => {
@@ -80,8 +88,14 @@ export function TeacherDashboardPage() {
     const todayDow = new Date().getDay();
     void academicsService
       .listTimetable()
-      .then((slots) => setTodaySlots(slots.filter((s) => s.dayOfWeek === todayDow)))
-      .catch(() => setTodaySlots([]));
+      .then((slots) => {
+        setAllSlots(slots);
+        setTodaySlots(slots.filter((s) => s.dayOfWeek === todayDow));
+      })
+      .catch(() => {
+        setAllSlots([]);
+        setTodaySlots([]);
+      });
   }, []);
 
   return (
@@ -166,6 +180,20 @@ export function TeacherDashboardPage() {
           </div>
         )}
       </div>
+
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-900">My Weekly Teaching Routine</h3>
+          <Link to="/teacher/routine" className="text-xs font-semibold text-[#3b82f6] hover:underline">
+            Full Timetable →
+          </Link>
+        </div>
+        <WeeklyTimetableTable
+          slots={allSlots}
+          mode="teacher"
+          emptyMessage="No teaching periods assigned to you yet. Once Administration sets your routine across classes and subjects, it appears here."
+        />
+      </div>
     </DashboardLayout>
   );
 }
@@ -242,7 +270,18 @@ export function TeacherStudentsPage() {
 
   const cols: DataColumn<StudentDto>[] = [
     { key: 'adm', header: 'Admission No', render: (s) => s.admissionNo },
-    { key: 'name', header: 'Student Name', render: (s) => `${s.firstName} ${s.lastName}` },
+    {
+      key: 'name',
+      header: 'Student Name',
+      render: (s) => (
+        <div className="flex items-center gap-2.5">
+          <Avatar src={s.photoUrl} name={`${s.firstName} ${s.lastName}`} size="sm" />
+          <span className="font-medium text-slate-900">
+            {s.firstName} {s.lastName}
+          </span>
+        </div>
+      ),
+    },
     { key: 'class', header: 'Class', render: (s) => `${s.className} · ${s.sectionName}` },
     { key: 'roll', header: 'Roll No', align: 'right', render: (s) => s.rollNo },
     { key: 'status', header: 'Status', render: (s) => s.status },
@@ -709,8 +748,14 @@ export function TeacherHomeworkPage() {
 }
 
 export function TeacherMarksPage() {
+  const { schoolSettings } = useAuth();
+  const { toasts, pushToast, dismissToast } = useToastState();
+  const [activeTab, setActiveTab] = useState<'entry' | 'exams' | 'results'>('entry');
   const [exams, setExams] = useState<ExaminationDto[]>([]);
+  const [results, setResults] = useState<ExamResultDto[]>([]);
+  const [printResult, setPrintResult] = useState<ExamResultDto | null>(null);
   const [loading, setLoading] = useState(false);
+  const [resultsLoading, setResultsLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
   const loadExams = useCallback(async () => {
@@ -725,9 +770,21 @@ export function TeacherMarksPage() {
     }
   }, []);
 
+  const loadResults = useCallback(async () => {
+    setResultsLoading(true);
+    try {
+      setResults(await examsService.listResults({}));
+    } catch {
+      setResults([]);
+    } finally {
+      setResultsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadExams();
-  }, [loadExams]);
+    void loadResults();
+  }, [loadExams, loadResults]);
 
   const cols: DataColumn<ExaminationDto>[] = [
     { key: 'name', header: 'Examination', render: (e) => e.name },
@@ -736,22 +793,119 @@ export function TeacherMarksPage() {
     { key: 'status', header: 'Workflow State', render: (e) => e.status },
   ];
 
+  const resultCols: DataColumn<ExamResultDto>[] = [
+    {
+      key: 'student',
+      header: 'Student',
+      render: (r) => (
+        <div className="flex items-center gap-2.5">
+          <Avatar src={r.studentPhotoUrl} name={r.studentName} size="sm" />
+          <div>
+            <div className="font-medium text-slate-900">{r.studentName}</div>
+            <div className="text-[11px] text-slate-500">
+              {r.className}{r.sectionName ? ` · ${r.sectionName}` : ''} · {r.admissionNo}
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    { key: 'exam', header: 'Examination', render: (r) => r.examinationName },
+    { key: 'marks', header: 'Marks', align: 'right', render: (r) => `${r.totalMarks} / ${r.maxTotalMarks}` },
+    { key: 'pct', header: '% / Grade', align: 'right', render: (r) => `${r.percentage.toFixed(1)}% (${r.grade})` },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (r) => (
+        <span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${r.isPublished ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+          {r.isPublished ? 'Published' : 'Draft'} · {r.passStatus}
+        </span>
+      ),
+    },
+    {
+      key: 'print',
+      header: 'Report Card',
+      render: (r) => (
+        <button
+          type="button"
+          onClick={() => setPrintResult(r)}
+          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          <Printer className="h-3.5 w-3.5" />
+          View / Print
+        </button>
+      ),
+    },
+  ];
+
   return (
     <DashboardLayout
       expectedRole="teacher"
-      title="Examination Marks Entry"
-      subtitle="Scheduled school examinations and marks entry status"
+      title="Marks Entry & Result Publishing"
+      subtitle="Class teachers can manually enter subject marks for every student in their class and publish results"
     >
-      <DataTable
-        columns={cols}
-        rows={exams}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        error={apiError}
-        onRetry={() => void loadExams()}
-        emptyTitle="No active mark-entry sheets"
-        emptyDescription="Scheduled examinations configured by Administration will appear here."
+      <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1">
+        {(
+          [
+            { id: 'entry', label: 'Manual Marks Entry' },
+            { id: 'results', label: `Results & Print (${results.length})` },
+            { id: 'exams', label: `Exam Schedule (${exams.length})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              activeTab === tab.id ? 'bg-[#0a3b54] text-white' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'entry' && (
+        <MarksEntryPanel
+          role="teacher"
+          onToast={(toast) => pushToast(toast)}
+          onPublished={() => {
+            void loadExams();
+            void loadResults();
+          }}
+        />
+      )}
+
+      {activeTab === 'results' && (
+        <DataTable
+          columns={resultCols}
+          rows={results}
+          rowKey={(r) => r.id}
+          isLoading={resultsLoading}
+          emptyTitle="No student results recorded yet"
+          emptyDescription="Enter marks under Manual Marks Entry to generate and publish report cards."
+        />
+      )}
+
+      {activeTab === 'exams' && (
+        <DataTable
+          columns={cols}
+          rows={exams}
+          rowKey={(r) => r.id}
+          isLoading={loading}
+          error={apiError}
+          onRetry={() => void loadExams()}
+          emptyTitle="No active examinations"
+          emptyDescription="Scheduled examinations configured by Administration will appear here."
+        />
+      )}
+
+      <PrintableResultModal
+        open={Boolean(printResult)}
+        onClose={() => setPrintResult(null)}
+        result={printResult}
+        school={schoolSettings}
       />
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );
 }
@@ -793,30 +947,28 @@ export function TeacherRoutinePage() {
     void loadRoutine();
   }, [loadRoutine]);
 
-  const cols: DataColumn<TimetableSlotDto>[] = [
-    { key: 'day', header: 'Day', render: (t) => t.dayLabel },
-    { key: 'time', header: 'Time', render: (t) => `${t.startTime} - ${t.endTime}` },
-    { key: 'class', header: 'Class', render: (t) => `${t.className} · ${t.sectionName}` },
-    { key: 'subject', header: 'Subject', render: (t) => t.subjectName },
-    { key: 'teacher', header: 'Teacher', render: (t) => t.teacherName },
-    { key: 'room', header: 'Room', render: (t) => t.roomNo },
-  ];
   return (
     <DashboardLayout
       expectedRole="teacher"
-      title="My Class Routine"
-      subtitle="Weekly timetable across school classes and periods"
+      title="My Teaching Routine"
+      subtitle="Weekly timetable across all classes and subjects assigned to you (minimum 1 hour per period)"
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        error={apiError}
-        onRetry={() => void loadRoutine()}
-        emptyTitle="No routine slots assigned"
-        emptyDescription="Your weekly teaching schedule will appear here once configured."
-      />
+      {loading ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+          Loading weekly routine...
+        </div>
+      ) : apiError ? (
+        <EmptyState
+          title="Could not load routine"
+          description={apiError}
+        />
+      ) : (
+        <WeeklyTimetableTable
+          slots={rows}
+          mode="teacher"
+          emptyMessage="No teaching periods assigned to you yet. Administration can assign your schedule in Class Routine."
+        />
+      )}
     </DashboardLayout>
   );
 }

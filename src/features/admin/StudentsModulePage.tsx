@@ -10,7 +10,9 @@ import { FilterPanel } from '../../components/tables/FilterPanel';
 import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
 import { FormModal } from '../../components/common/FormModal';
 import { ToastContainer } from '../../components/common/ToastContainer';
+import { Avatar } from '../../components/common/Avatar';
 import { DatePickerField, FormField, SelectField } from '../../components/forms/FormFields';
+import { ImageUploadField } from '../../components/forms/ImageUploadField';
 import { useDebounce } from '../../hooks/useDebounce';
 import { usePagination } from '../../hooks/usePagination';
 import { useToastState } from '../../hooks/useToast';
@@ -79,6 +81,7 @@ export function StudentsModulePage() {
   const [deleteTarget, setDeleteTarget] = useState<StudentDto | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [credentialTarget, setCredentialTarget] = useState<StudentDto | null>(null);
+  const [editPhotoUrl, setEditPhotoUrl] = useState<string | null>(null);
 
   const editForm = useForm<EditStudentValues>({
     resolver: zodResolver(editStudentSchema),
@@ -131,6 +134,7 @@ export function StudentsModulePage() {
 
   const openEditStudent = (student: StudentDto) => {
     setEditTarget(student);
+    setEditPhotoUrl(student.photoUrl ?? null);
     editForm.reset({
       admissionNo: student.admissionNo,
       firstName: student.firstName,
@@ -171,7 +175,10 @@ export function StudentsModulePage() {
   const onUpdateStudent = async (values: EditStudentValues) => {
     if (!editTarget) return;
     try {
-      const updated = await studentsService.updateStudent(editTarget.id, values);
+      const updated = await studentsService.updateStudent(editTarget.id, {
+        ...values,
+        photoUrl: editPhotoUrl,
+      });
       setEditTarget(null);
       pushToast({
         variant: 'success',
@@ -266,9 +273,12 @@ export function StudentsModulePage() {
       header: 'Student Name',
       sortable: true,
       render: (s) => (
-        <span className="font-medium text-slate-900">
-          {s.firstName} {s.lastName}
-        </span>
+        <div className="flex items-center gap-2.5">
+          <Avatar src={s.photoUrl} name={`${s.firstName} ${s.lastName}`} size="sm" />
+          <span className="font-medium text-slate-900">
+            {s.firstName} {s.lastName}
+          </span>
+        </div>
       ),
     },
     {
@@ -565,6 +575,12 @@ export function StudentsModulePage() {
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={editForm.handleSubmit(onUpdateStudent)} className="space-y-4">
+          <ImageUploadField
+            label="Student Profile Photo"
+            value={editPhotoUrl}
+            onChange={setEditPhotoUrl}
+            shape="circle"
+          />
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField
               id="edit-admissionNo"

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Trash2, X } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { DataTable, type DataColumn } from '../../components/tables/DataTable';
 import { FormModal } from '../../components/common/FormModal';
@@ -11,19 +11,36 @@ import { ToastContainer } from '../../components/common/ToastContainer';
 import { DatePickerField, FormField, SelectField } from '../../components/forms/FormFields';
 import { useToastState } from '../../hooks/useToast';
 import { academicsService } from '../../services/academicsService';
-import type { AcademicSessionDto, ClassRoomDto, SubjectDto } from '../../types/domain';
+import { hrService } from '../../services/hrService';
+import type {
+  AcademicSessionDto,
+  ClassRoomDto,
+  EmployeeDto,
+  SubjectDto,
+} from '../../types/domain';
 
 type AcademicTab = 'sessions' | 'classes' | 'subjects';
+
+interface NewSubjectDraft {
+  code: string;
+  name: string;
+  type: 'Core' | 'Elective' | 'Lab';
+  fullMarks: number;
+  passMarks: number;
+}
 
 const classSchema = z.object({
   name: z.string().trim().min(1, 'Class name is required'),
   numericGrade: z.number({ message: 'Enter a valid grade between 1 and 12' }).int().min(1).max(12),
+  classTeacherEmployeeId: z.string().optional(),
 });
 
 const subjectSchema = z.object({
   code: z.string().trim().min(2, 'Subject code is required'),
   name: z.string().trim().min(2, 'Subject name is required'),
   type: z.enum(['Core', 'Elective', 'Lab']),
+  fullMarks: z.number({ message: 'Enter full marks' }).positive('Must be > 0').max(500),
+  passMarks: z.number({ message: 'Enter pass marks' }).min(0, 'Must be >= 0'),
 });
 
 const sessionSchema = z.object({
@@ -41,12 +58,24 @@ export function AcademicsModulePage() {
   const [sessions, setSessions] = useState<AcademicSessionDto[]>([]);
   const [classes, setClasses] = useState<ClassRoomDto[]>([]);
   const [subjects, setSubjects] = useState<SubjectDto[]>([]);
+  const [employees, setEmployees] = useState<EmployeeDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
   const [editClass, setEditClass] = useState<ClassRoomDto | null>(null);
   const [editSubject, setEditSubject] = useState<SubjectDto | null>(null);
   const [editSession, setEditSession] = useState<AcademicSessionDto | null>(null);
+
+  // Class modal subject assignment state
+  const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
+  const [newSubjects, setNewSubjects] = useState<NewSubjectDraft[]>([]);
+  const [inlineSub, setInlineSub] = useState<NewSubjectDraft>({
+    code: '',
+    name: '',
+    type: 'Core',
+    fullMarks: 100,
+    passMarks: 40,
+  });
 
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'class'; item: ClassRoomDto }
@@ -56,10 +85,13 @@ export function AcademicsModulePage() {
   >(null);
   const [deleting, setDeleting] = useState(false);
 
-  const classForm = useForm<z.infer<typeof classSchema>>({ resolver: zodResolver(classSchema) });
+  const classForm = useForm<z.infer<typeof classSchema>>({
+    resolver: zodResolver(classSchema),
+    defaultValues: { classTeacherEmployeeId: '' },
+  });
   const subjectForm = useForm<z.infer<typeof subjectSchema>>({
     resolver: zodResolver(subjectSchema),
-    defaultValues: { type: 'Core' },
+    defaultValues: { type: 'Core', fullMarks: 100, passMarks: 40 },
   });
   const sessionForm = useForm<z.infer<typeof sessionSchema>>({
     resolver: zodResolver(sessionSchema),
@@ -70,14 +102,16 @@ export function AcademicsModulePage() {
     setLoading(true);
     setApiError(null);
     try {
-      const [cls, subs, sess] = await Promise.all([
+      const [cls, subs, sess, empRes] = await Promise.all([
         academicsService.listClasses(),
         academicsService.listSubjects(),
         academicsService.listSessions(),
+        hrService.listEmployees({ page: 1, pageSize: 100 }),
       ]);
       setClasses(cls);
       setSubjects(subs);
       setSessions(sess);
+      setEmployees(empRes.items);
     } catch (err) {
       setApiError((err as { message?: string })?.message || 'Failed to load academic records.');
     } finally {
@@ -89,12 +123,19 @@ export function AcademicsModulePage() {
     void loadAll();
   }, [loadAll]);
 
+  const resetInlineSubjectDraft = () => {
+    setInlineSub({ code: '', name: '', type: 'Core', fullMarks: 100, passMarks: 40 });
+  };
+
   const openCreateModal = () => {
     setEditClass(null);
     setEditSubject(null);
     setEditSession(null);
-    classForm.reset({ name: '', numericGrade: 1 });
-    subjectForm.reset({ code: '', name: '', type: 'Core' });
+    setSelectedSubjectIds([]);
+    setNewSubjects([]);
+    resetInlineSubjectDraft();
+    classForm.reset({ name: '', numericGrade: 1, classTeacherEmployeeId: '' });
+    subjectForm.reset({ code: '', name: '', type: 'Core', fullMarks: 100, passMarks: 40 });
     sessionForm.reset({ name: '', startDate: '', endDate: '', isCurrent: false });
     setModalOpen(true);
   };
@@ -103,7 +144,14 @@ export function AcademicsModulePage() {
     setEditClass(item);
     setEditSubject(null);
     setEditSession(null);
-    classForm.reset({ name: item.name, numericGrade: item.numericGrade });
+    setSelectedSubjectIds((item.subjects ?? []).map((s) => s.id));
+    setNewSubjects([]);
+    resetInlineSubjectDraft();
+    classForm.reset({
+      name: item.name,
+      numericGrade: item.numericGrade,
+      classTeacherEmployeeId: item.classTeacherEmployeeId ?? '',
+    });
     setModalOpen(true);
   };
 
@@ -111,7 +159,13 @@ export function AcademicsModulePage() {
     setEditSubject(item);
     setEditClass(null);
     setEditSession(null);
-    subjectForm.reset({ code: item.code, name: item.name, type: item.type });
+    subjectForm.reset({
+      code: item.code,
+      name: item.name,
+      type: item.type,
+      fullMarks: item.fullMarks ?? 100,
+      passMarks: item.passMarks ?? 40,
+    });
     setModalOpen(true);
   };
 
@@ -128,17 +182,68 @@ export function AcademicsModulePage() {
     setModalOpen(true);
   };
 
+  const toggleSubjectId = (id: string) => {
+    setSelectedSubjectIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const addInlineSubject = () => {
+    const code = inlineSub.code.trim().toUpperCase();
+    const name = inlineSub.name.trim();
+    if (!code || !name) {
+      pushToast({
+        variant: 'error',
+        title: 'Enter Subject Code & Name',
+        description: 'Both code and name are required to add a new subject.',
+      });
+      return;
+    }
+    if (inlineSub.passMarks > inlineSub.fullMarks) {
+      pushToast({
+        variant: 'error',
+        title: 'Invalid Marks',
+        description: 'Pass marks cannot exceed full marks.',
+      });
+      return;
+    }
+    if (newSubjects.some((s) => s.code === code)) {
+      pushToast({ variant: 'error', title: 'Duplicate Code', description: `${code} is already queued.` });
+      return;
+    }
+    setNewSubjects((prev) => [
+      ...prev,
+      {
+        code,
+        name,
+        type: inlineSub.type,
+        fullMarks: Number(inlineSub.fullMarks) || 100,
+        passMarks: Number(inlineSub.passMarks) || 40,
+      },
+    ]);
+    resetInlineSubjectDraft();
+  };
+
   const submitClass = async (values: z.infer<typeof classSchema>) => {
     try {
+      const payload = {
+        name: values.name,
+        numericGrade: values.numericGrade,
+        classTeacherEmployeeId: values.classTeacherEmployeeId || null,
+        subjectIds: selectedSubjectIds,
+        newSubjects: newSubjects.length > 0 ? newSubjects : undefined,
+      };
       if (editClass) {
-        await academicsService.updateClass(editClass.id, values);
-        pushToast({ variant: 'success', title: 'Class Updated' });
+        await academicsService.updateClass(editClass.id, payload);
+        pushToast({ variant: 'success', title: 'Class Updated', description: 'Class teacher and subjects saved.' });
       } else {
-        await academicsService.createClass(values);
-        pushToast({ variant: 'success', title: 'Class Created' });
+        await academicsService.createClass(payload);
+        pushToast({ variant: 'success', title: 'Class Created', description: 'Class created with assigned subjects.' });
       }
       setModalOpen(false);
       setEditClass(null);
+      setSelectedSubjectIds([]);
+      setNewSubjects([]);
       classForm.reset();
       void loadAll();
     } catch (err) {
@@ -151,17 +256,25 @@ export function AcademicsModulePage() {
   };
 
   const submitSubject = async (values: z.infer<typeof subjectSchema>) => {
+    if (values.passMarks > values.fullMarks) {
+      pushToast({
+        variant: 'error',
+        title: 'Invalid Marks',
+        description: 'Pass marks cannot exceed full marks.',
+      });
+      return;
+    }
     try {
       if (editSubject) {
         await academicsService.updateSubject(editSubject.id, values);
         pushToast({ variant: 'success', title: 'Subject Updated' });
       } else {
         await academicsService.createSubject(values);
-        pushToast({ variant: 'success', title: 'Subject Created' });
+        pushToast({ variant: 'success', title: 'Subject Registered' });
       }
       setModalOpen(false);
       setEditSubject(null);
-      subjectForm.reset();
+      subjectForm.reset({ code: '', name: '', type: 'Core', fullMarks: 100, passMarks: 40 });
       void loadAll();
     } catch (err) {
       pushToast({
@@ -222,10 +335,45 @@ export function AcademicsModulePage() {
   };
 
   const classCols: DataColumn<ClassRoomDto>[] = [
-    { key: 'name', header: 'Class Name', render: (c) => c.name },
-    { key: 'grade', header: 'Numeric Grade', align: 'right', render: (c) => c.numericGrade },
+    { key: 'name', header: 'Class Name', render: (c) => <span className="font-semibold text-slate-900">{c.name}</span> },
+    { key: 'grade', header: 'Grade', align: 'right', render: (c) => c.numericGrade },
+    {
+      key: 'teacher',
+      header: 'Class Teacher',
+      render: (c) =>
+        c.classTeacherName ? (
+          <span className="font-medium text-slate-800">{c.classTeacherName}</span>
+        ) : (
+          <span className="text-xs text-slate-400">Not assigned</span>
+        ),
+    },
+    {
+      key: 'subjects',
+      header: 'Assigned Subjects',
+      render: (c) => {
+        const list = c.subjects ?? [];
+        if (list.length === 0) return <span className="text-xs text-slate-400">None assigned</span>;
+        return (
+          <div className="flex flex-wrap gap-1">
+            {list.slice(0, 4).map((s) => (
+              <span
+                key={s.id}
+                className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700"
+              >
+                {s.name}
+              </span>
+            ))}
+            {list.length > 4 && (
+              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                +{list.length - 4} more
+              </span>
+            )}
+          </div>
+        );
+      },
+    },
     { key: 'sections', header: 'Sections', align: 'right', render: (c) => c.sectionCount },
-    { key: 'students', header: 'Enrolled Students', align: 'right', render: (c) => c.studentCount },
+    { key: 'students', header: 'Students', align: 'right', render: (c) => c.studentCount },
     {
       key: 'actions',
       header: 'Actions',
@@ -254,8 +402,11 @@ export function AcademicsModulePage() {
 
   const subjectCols: DataColumn<SubjectDto>[] = [
     { key: 'code', header: 'Code', render: (s) => <span className="font-mono text-xs">{s.code}</span> },
-    { key: 'name', header: 'Subject Name', render: (s) => s.name },
+    { key: 'name', header: 'Subject Name', render: (s) => <span className="font-medium text-slate-900">{s.name}</span> },
     { key: 'type', header: 'Type', render: (s) => s.type },
+    { key: 'fm', header: 'Full Marks', align: 'right', render: (s) => s.fullMarks ?? 100 },
+    { key: 'pm', header: 'Pass Marks', align: 'right', render: (s) => s.passMarks ?? 40 },
+    { key: 'classes', header: 'Classes Using', align: 'right', render: (s) => s.assignedClassCount ?? 0 },
     {
       key: 'actions',
       header: 'Actions',
@@ -326,8 +477,8 @@ export function AcademicsModulePage() {
   return (
     <DashboardLayout
       expectedRole="admin"
-      title="Academic Structure"
-      subtitle="Manage academic sessions, classes, sections, and curriculum subjects"
+      title="Academic Structure & Subjects"
+      subtitle="Register subjects, create classes with assigned subjects & class teachers, and manage academic sessions"
       actions={
         <button
           type="button"
@@ -342,9 +493,9 @@ export function AcademicsModulePage() {
       <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1">
         {(
           [
-            { id: 'classes', label: 'Classes & Sections' },
-            { id: 'subjects', label: 'Subjects' },
-            { id: 'sessions', label: 'Academic Sessions' },
+            { id: 'classes', label: `Classes & Sections (${classes.length})` },
+            { id: 'subjects', label: `Subjects (${subjects.length})` },
+            { id: 'sessions', label: `Academic Sessions (${sessions.length})` },
           ] as const
         ).map((item) => (
           <button
@@ -371,7 +522,7 @@ export function AcademicsModulePage() {
           error={apiError}
           onRetry={() => void loadAll()}
           emptyTitle="No classes configured"
-          emptyDescription="Add grade levels and sections to enroll students and assign subjects."
+          emptyDescription="Add grade levels, assign a Class Teacher, and attach curriculum subjects."
         />
       )}
       {tab === 'subjects' && (
@@ -382,8 +533,8 @@ export function AcademicsModulePage() {
           isLoading={loading}
           error={apiError}
           onRetry={() => void loadAll()}
-          emptyTitle="No subjects configured"
-          emptyDescription="Define core, elective, and lab subjects for class assignment."
+          emptyTitle="No subjects registered"
+          emptyDescription="Register core, elective, and lab subjects with full marks and pass marks."
         />
       )}
       {tab === 'sessions' && (
@@ -410,25 +561,163 @@ export function AcademicsModulePage() {
         title={`${isEditing ? 'Edit' : 'Create'} ${
           tab === 'classes' ? 'Class' : tab === 'subjects' ? 'Subject' : 'Academic Session'
         }`}
+        maxWidthClass={tab === 'classes' ? 'max-w-2xl' : 'max-w-lg'}
       >
         {tab === 'classes' && (
           <form onSubmit={classForm.handleSubmit(submitClass)} className="space-y-4">
-            <FormField
-              id="className"
-              label="Class Name"
-              required
-              placeholder="e.g. Grade 10"
-              registration={classForm.register('name')}
-              error={classForm.formState.errors.name}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField
+                id="className"
+                label="Class Name"
+                required
+                placeholder="e.g. Grade 10"
+                registration={classForm.register('name')}
+                error={classForm.formState.errors.name}
+              />
+              <FormField
+                id="numericGrade"
+                label="Numeric Grade (1–12)"
+                type="number"
+                required
+                registration={classForm.register('numericGrade', { valueAsNumber: true })}
+                error={classForm.formState.errors.numericGrade}
+              />
+            </div>
+
+            <SelectField
+              id="classTeacherEmployeeId"
+              label="Assigned Class Teacher (can enter & publish results)"
+              options={[
+                { value: '', label: '— No Class Teacher Assigned —' },
+                ...employees.map((e) => ({
+                  value: e.id,
+                  label: `${e.fullName} (${e.employeeCode}${e.portalRole ? ` · ${e.portalRole}` : ''})`,
+                })),
+              ]}
+              registration={classForm.register('classTeacherEmployeeId')}
+              error={classForm.formState.errors.classTeacherEmployeeId}
             />
-            <FormField
-              id="numericGrade"
-              label="Numeric Grade (1–12)"
-              type="number"
-              required
-              registration={classForm.register('numericGrade', { valueAsNumber: true })}
-              error={classForm.formState.errors.numericGrade}
-            />
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold text-slate-900">
+                  Assign Subjects to Class
+                </h4>
+                <span className="text-[11px] text-slate-500">
+                  {selectedSubjectIds.length + newSubjects.length} selected
+                </span>
+              </div>
+
+              {subjects.length > 0 ? (
+                <div className="grid max-h-44 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+                  {subjects.map((s) => {
+                    const checked = selectedSubjectIds.includes(s.id);
+                    return (
+                      <label
+                        key={s.id}
+                        className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition ${
+                          checked
+                            ? 'border-[#3b82f6] bg-blue-50 text-slate-900'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSubjectId(s.id)}
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-[#3b82f6]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">{s.name}</div>
+                          <div className="text-[10px] text-slate-500">
+                            {s.code} · FM {s.fullMarks ?? 100} / PM {s.passMarks ?? 40}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  No subjects registered yet. Add new subjects below!
+                </p>
+              )}
+
+              {newSubjects.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {newSubjects.map((ns) => (
+                    <span
+                      key={ns.code}
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800"
+                    >
+                      <span>
+                        New: {ns.code} - {ns.name} ({ns.fullMarks}/{ns.passMarks})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewSubjects((prev) => prev.filter((item) => item.code !== ns.code))
+                        }
+                        className="text-emerald-700 hover:text-rose-600"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="border-t border-slate-200 pt-3">
+                <p className="mb-2 text-[11px] font-semibold text-slate-700">
+                  Quick-Add New Subject While Creating Class
+                </p>
+                <div className="grid gap-2 sm:grid-cols-12">
+                  <input
+                    type="text"
+                    placeholder="Code (MATH)"
+                    value={inlineSub.code}
+                    onChange={(e) => setInlineSub((p) => ({ ...p, code: e.target.value }))}
+                    className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Subject Name"
+                    value={inlineSub.name}
+                    onChange={(e) => setInlineSub((p) => ({ ...p, name: e.target.value }))}
+                    className="sm:col-span-4 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    type="number"
+                    placeholder="FM"
+                    title="Full Marks"
+                    value={inlineSub.fullMarks}
+                    onChange={(e) =>
+                      setInlineSub((p) => ({ ...p, fullMarks: Number(e.target.value) }))
+                    }
+                    className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                  />
+                  <input
+                    type="number"
+                    placeholder="PM"
+                    title="Pass Marks"
+                    value={inlineSub.passMarks}
+                    onChange={(e) =>
+                      setInlineSub((p) => ({ ...p, passMarks: Number(e.target.value) }))
+                    }
+                    className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={addInlineSubject}
+                    className="sm:col-span-1 inline-flex items-center justify-center rounded-lg bg-[#0a3b54] px-2 py-1.5 text-xs font-semibold text-white hover:bg-[#0f4b6b]"
+                    title="Add Subject"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -477,6 +766,24 @@ export function AcademicsModulePage() {
               registration={subjectForm.register('type')}
               error={subjectForm.formState.errors.type}
             />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField
+                id="subFullMarks"
+                label="Full Marks"
+                type="number"
+                required
+                registration={subjectForm.register('fullMarks', { valueAsNumber: true })}
+                error={subjectForm.formState.errors.fullMarks}
+              />
+              <FormField
+                id="subPassMarks"
+                label="Pass Marks"
+                type="number"
+                required
+                registration={subjectForm.register('passMarks', { valueAsNumber: true })}
+                error={subjectForm.formState.errors.passMarks}
+              />
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"

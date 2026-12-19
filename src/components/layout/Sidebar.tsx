@@ -98,13 +98,28 @@ export function Sidebar({
           onClick={onCloseMobile}
           className="flex min-w-0 items-center gap-2.5"
         >
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#3b82f6] text-xs font-bold text-white">
-            DAD
-          </div>
+          {role !== 'superadmin' && schoolSettings.logoUrl ? (
+            <img
+              src={schoolSettings.logoUrl}
+              alt={schoolSettings.schoolName}
+              className="h-9 w-9 shrink-0 rounded-lg border border-white/20 bg-white object-contain p-0.5"
+            />
+          ) : (
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#3b82f6] text-xs font-bold text-white">
+              {role === 'superadmin'
+                ? 'SA'
+                : (schoolSettings.schoolName || 'SC')
+                    .split(/\s+/)
+                    .map((w) => w[0])
+                    .slice(0, 2)
+                    .join('')
+                    .toUpperCase()}
+            </div>
+          )}
           {(!collapsed || isMobileDrawer) && (
             <div className="min-w-0">
               <p className="truncate text-xs font-semibold tracking-tight text-white">
-                {schoolSettings.portalTitle}
+                {role === 'superadmin' ? 'Platform Admin' : schoolSettings.schoolName}
               </p>
               <p className="truncate text-[11px] text-slate-300">{portal.portalName}</p>
             </div>

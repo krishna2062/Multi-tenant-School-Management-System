@@ -22,6 +22,7 @@ export const hrService = {
     designation: string;
     phone: string;
     email: string;
+    photoUrl?: string | null;
     joiningDate: string;
     employmentType: 'Full-Time' | 'Part-Time' | 'Contract';
     portalLogin?: {
@@ -44,6 +45,7 @@ export const hrService = {
       designation: string;
       phone: string;
       email: string;
+      photoUrl?: string | null;
       joiningDate: string;
       employmentType: 'Full-Time' | 'Part-Time' | 'Contract';
       status: 'Active' | 'OnLeave' | 'Resigned' | 'Terminated';

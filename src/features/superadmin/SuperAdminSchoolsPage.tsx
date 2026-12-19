@@ -11,6 +11,8 @@ import { FormModal } from '../../components/common/FormModal';
 import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
 import { ToastContainer } from '../../components/common/ToastContainer';
 import { FormField, SelectField } from '../../components/forms/FormFields';
+import { ImageUploadField } from '../../components/forms/ImageUploadField';
+import { Avatar } from '../../components/common/Avatar';
 import { useDebounce } from '../../hooks/useDebounce';
 import { usePagination } from '../../hooks/usePagination';
 import { useToastState } from '../../hooks/useToast';
@@ -20,7 +22,13 @@ import type { SchoolTenantDto } from '../../types/domain';
 const createSchoolSchema = z.object({
   schoolCode: z.string().trim().min(2, 'School code is required (e.g. SCH-001)'),
   schoolName: z.string().trim().min(3, 'School name is required'),
-  portalTitle: z.string().trim().min(2, 'Portal title is required'),
+  portalTitle: z.string().trim().optional(),
+  panNo: z.string().trim().optional(),
+  billPrefix: z.string().trim().max(12).optional(),
+  billFormat: z.enum(['standard', 'modern', 'compact']),
+  resultFormat: z.enum(['standard', 'detailed', 'compact']),
+  resultHeaderNote: z.string().trim().optional(),
+  principalName: z.string().trim().optional(),
   address: z.string().trim().min(2, 'School address is required'),
   phone: z.string().trim().min(7, 'Valid school phone is required'),
   email: z.string().trim().email('Valid school email is required'),
@@ -42,7 +50,13 @@ const createSchoolSchema = z.object({
 
 const editSchoolSchema = z.object({
   schoolName: z.string().trim().min(3, 'School name is required'),
-  portalTitle: z.string().trim().min(2, 'Portal title is required'),
+  portalTitle: z.string().trim().optional(),
+  panNo: z.string().trim().optional(),
+  billPrefix: z.string().trim().max(12).optional(),
+  billFormat: z.enum(['standard', 'modern', 'compact']),
+  resultFormat: z.enum(['standard', 'detailed', 'compact']),
+  resultHeaderNote: z.string().trim().optional(),
+  principalName: z.string().trim().optional(),
   address: z.string().trim().min(2, 'School address is required'),
   phone: z.string().trim().min(7, 'Valid school phone is required'),
   email: z.string().trim().email('Valid school email is required'),
@@ -78,6 +92,9 @@ export function SuperAdminSchoolsPage() {
   const [deleting, setDeleting] = useState(false);
   const [statusTarget, setStatusTarget] = useState<SchoolTenantDto | null>(null);
   const [statusUpdating, setStatusUpdating] = useState(false);
+  const [createLogoUrl, setCreateLogoUrl] = useState<string | null>(null);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const [editLogoUrl, setEditLogoUrl] = useState<string | null>(null);
 
   const {
     register,
@@ -88,7 +105,13 @@ export function SuperAdminSchoolsPage() {
   } = useForm<CreateSchoolValues>({
     resolver: zodResolver(createSchoolSchema),
     defaultValues: {
-      portalTitle: 'Digital Administration Desk',
+      portalTitle: '',
+      panNo: '',
+      billPrefix: 'BILL',
+      billFormat: 'standard',
+      resultFormat: 'standard',
+      resultHeaderNote: '',
+      principalName: '',
       subscriptionPlan: 'Standard',
       maxStudents: 1000,
       dateCalendarMode: 'BS',
@@ -127,9 +150,19 @@ export function SuperAdminSchoolsPage() {
   }, [loadSchools]);
 
   const onCreateSchool = async (values: CreateSchoolValues) => {
+    if (!createLogoUrl) {
+      setLogoError('School Logo is required before registering a school.');
+      return;
+    }
+    setLogoError(null);
     try {
-      const created = await superAdminService.createSchoolWithAdmin(values);
+      const created = await superAdminService.createSchoolWithAdmin({
+        ...values,
+        portalTitle: values.portalTitle?.trim() || values.schoolName,
+        logoUrl: createLogoUrl,
+      });
       setModalOpen(false);
+      setCreateLogoUrl(null);
       reset();
       pushToast({
         variant: 'success',
@@ -150,9 +183,16 @@ export function SuperAdminSchoolsPage() {
 
   const openEditSchool = (school: SchoolTenantDto) => {
     setEditTarget(school);
+    setEditLogoUrl(school.logoUrl ?? null);
     editForm.reset({
       schoolName: school.schoolName,
-      portalTitle: school.portalTitle,
+      portalTitle: school.portalTitle || school.schoolName,
+      panNo: school.panNo ?? '',
+      billPrefix: school.billPrefix ?? 'BILL',
+      billFormat: school.billFormat ?? 'standard',
+      resultFormat: school.resultFormat ?? 'standard',
+      resultHeaderNote: school.resultHeaderNote ?? '',
+      principalName: school.principalName ?? '',
       address: school.address,
       phone: school.phone,
       email: school.email,
@@ -166,7 +206,11 @@ export function SuperAdminSchoolsPage() {
   const onUpdateSchool = async (values: EditSchoolValues) => {
     if (!editTarget) return;
     try {
-      const updated = await superAdminService.updateSchool(editTarget.id, values);
+      const updated = await superAdminService.updateSchool(editTarget.id, {
+        ...values,
+        portalTitle: values.portalTitle?.trim() || values.schoolName,
+        logoUrl: editLogoUrl,
+      });
       setEditTarget(null);
       pushToast({
         variant: 'success',
@@ -240,9 +284,15 @@ export function SuperAdminSchoolsPage() {
       key: 'name',
       header: 'School Name',
       render: (s) => (
-        <div>
-          <p className="font-medium text-slate-900">{s.schoolName}</p>
-          <p className="text-[11px] text-slate-500">{s.address}</p>
+        <div className="flex items-center gap-2.5">
+          <Avatar src={s.logoUrl} name={s.schoolName} size="sm" shape="rounded" />
+          <div>
+            <p className="font-medium text-slate-900">{s.schoolName}</p>
+            <p className="text-[11px] text-slate-500">
+              {s.address}
+              {s.panNo ? ` · PAN: ${s.panNo}` : ''}
+            </p>
+          </div>
         </div>
       ),
     },
@@ -409,8 +459,22 @@ export function SuperAdminSchoolsPage() {
         <form onSubmit={handleSubmit(onCreateSchool)} className="space-y-6">
           <div>
             <h3 className="mb-3 text-xs font-semibold tracking-wide text-slate-500 uppercase">
-              1. School Tenant Profile
+              1. School Tenant Profile &amp; Branding
             </h3>
+            <div className="mb-4 space-y-1.5">
+              <ImageUploadField
+                label="School Logo (Required)"
+                value={createLogoUrl}
+                onChange={(val) => {
+                  setCreateLogoUrl(val);
+                  if (val) setLogoError(null);
+                }}
+                required
+                shape="square"
+                helperText="Used in the school's dashboard, login screen, bills, and published report cards."
+              />
+              {logoError && <p className="text-xs font-medium text-rose-600">{logoError}</p>}
+            </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <FormField
                 id="sch-code"
@@ -430,8 +494,8 @@ export function SuperAdminSchoolsPage() {
               />
               <FormField
                 id="sch-portalTitle"
-                label="Portal Title"
-                required
+                label="Dashboard Display Name (optional)"
+                placeholder="Defaults to School Name"
                 registration={register('portalTitle')}
                 error={errors.portalTitle}
               />
@@ -456,6 +520,58 @@ export function SuperAdminSchoolsPage() {
                 required
                 registration={register('email')}
                 error={errors.email}
+              />
+              <FormField
+                id="sch-pan"
+                label="PAN No / Reg. No"
+                placeholder="e.g. 609876543"
+                registration={register('panNo')}
+                error={errors.panNo}
+              />
+              <FormField
+                id="sch-billPrefix"
+                label="Bill Number Prefix"
+                placeholder="e.g. BILL or SBS"
+                registration={register('billPrefix')}
+                error={errors.billPrefix}
+              />
+              <SelectField
+                id="sch-billFormat"
+                label="Bill / Receipt Format"
+                required
+                options={[
+                  { value: 'standard', label: 'Standard Formal Bill' },
+                  { value: 'modern', label: 'Modern Header Bill' },
+                  { value: 'compact', label: 'Compact Slip' },
+                ]}
+                registration={register('billFormat')}
+                error={errors.billFormat}
+              />
+              <SelectField
+                id="sch-resultFormat"
+                label="Result Card Format"
+                required
+                options={[
+                  { value: 'standard', label: 'Standard Grade Sheet' },
+                  { value: 'detailed', label: 'Detailed Grade Sheet' },
+                  { value: 'compact', label: 'Compact Card' },
+                ]}
+                registration={register('resultFormat')}
+                error={errors.resultFormat}
+              />
+              <FormField
+                id="sch-principal"
+                label="Principal Name"
+                placeholder="Shown on report cards"
+                registration={register('principalName')}
+                error={errors.principalName}
+              />
+              <FormField
+                id="sch-resultNote"
+                label="Result Header Note"
+                placeholder="e.g. Affiliated to NEB"
+                registration={register('resultHeaderNote')}
+                error={errors.resultHeaderNote}
               />
               <SelectField
                 id="sch-plan"
@@ -596,6 +712,13 @@ export function SuperAdminSchoolsPage() {
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={editForm.handleSubmit(onUpdateSchool)} className="space-y-4">
+          <ImageUploadField
+            label="School Logo"
+            value={editLogoUrl}
+            onChange={setEditLogoUrl}
+            shape="square"
+            helperText="Displayed across dashboards, bills, and report cards."
+          />
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField
               id="edit-sch-name"
@@ -606,8 +729,8 @@ export function SuperAdminSchoolsPage() {
             />
             <FormField
               id="edit-sch-portal"
-              label="Portal Title"
-              required
+              label="Dashboard Display Name"
+              placeholder="Defaults to School Name"
               registration={editForm.register('portalTitle')}
               error={editForm.formState.errors.portalTitle}
             />
@@ -632,6 +755,54 @@ export function SuperAdminSchoolsPage() {
               required
               registration={editForm.register('email')}
               error={editForm.formState.errors.email}
+            />
+            <FormField
+              id="edit-sch-pan"
+              label="PAN No / Reg. No"
+              registration={editForm.register('panNo')}
+              error={editForm.formState.errors.panNo}
+            />
+            <FormField
+              id="edit-sch-billPrefix"
+              label="Bill Number Prefix"
+              registration={editForm.register('billPrefix')}
+              error={editForm.formState.errors.billPrefix}
+            />
+            <SelectField
+              id="edit-sch-billFormat"
+              label="Bill / Receipt Format"
+              required
+              options={[
+                { value: 'standard', label: 'Standard Formal Bill' },
+                { value: 'modern', label: 'Modern Header Bill' },
+                { value: 'compact', label: 'Compact Slip' },
+              ]}
+              registration={editForm.register('billFormat')}
+              error={editForm.formState.errors.billFormat}
+            />
+            <SelectField
+              id="edit-sch-resultFormat"
+              label="Result Card Format"
+              required
+              options={[
+                { value: 'standard', label: 'Standard Grade Sheet' },
+                { value: 'detailed', label: 'Detailed Grade Sheet' },
+                { value: 'compact', label: 'Compact Card' },
+              ]}
+              registration={editForm.register('resultFormat')}
+              error={editForm.formState.errors.resultFormat}
+            />
+            <FormField
+              id="edit-sch-principal"
+              label="Principal Name"
+              registration={editForm.register('principalName')}
+              error={editForm.formState.errors.principalName}
+            />
+            <FormField
+              id="edit-sch-resultNote"
+              label="Result Header Note"
+              registration={editForm.register('resultHeaderNote')}
+              error={editForm.formState.errors.resultHeaderNote}
             />
             <SelectField
               id="edit-sch-plan"

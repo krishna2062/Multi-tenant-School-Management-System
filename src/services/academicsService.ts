@@ -39,14 +39,26 @@ export const academicsService = {
     return res.data;
   },
 
-  async createClass(payload: { name: string; numericGrade: number }): Promise<ClassRoomDto> {
+  async createClass(payload: {
+    name: string;
+    numericGrade: number;
+    classTeacherEmployeeId?: string | null;
+    subjectIds?: string[];
+    newSubjects?: Array<{ code: string; name: string; type?: string; fullMarks?: number; passMarks?: number }>;
+  }): Promise<ClassRoomDto> {
     const res = await axiosClient.post<ClassRoomDto>('/academics/classes', payload);
     return res.data;
   },
 
   async updateClass(
     classId: string,
-    payload: { name: string; numericGrade: number },
+    payload: {
+      name: string;
+      numericGrade: number;
+      classTeacherEmployeeId?: string | null;
+      subjectIds?: string[];
+      newSubjects?: Array<{ code: string; name: string; type?: string; fullMarks?: number; passMarks?: number }>;
+    },
   ): Promise<ClassRoomDto> {
     const res = await axiosClient.put<ClassRoomDto>(`/academics/classes/${classId}`, payload);
     return res.data;
@@ -63,19 +75,21 @@ export const academicsService = {
     return res.data;
   },
 
-  async listSubjects(): Promise<SubjectDto[]> {
-    const res = await axiosClient.get<SubjectDto[]>('/academics/subjects');
+  async listSubjects(classId?: string): Promise<SubjectDto[]> {
+    const res = await axiosClient.get<SubjectDto[]>('/academics/subjects', {
+      params: classId ? { classId } : undefined,
+    });
     return res.data;
   },
 
-  async createSubject(payload: Omit<SubjectDto, 'id' | 'isActive'>): Promise<SubjectDto> {
+  async createSubject(payload: Omit<SubjectDto, 'id' | 'isActive' | 'assignedClassCount'>): Promise<SubjectDto> {
     const res = await axiosClient.post<SubjectDto>('/academics/subjects', payload);
     return res.data;
   },
 
   async updateSubject(
     subjectId: string,
-    payload: Omit<SubjectDto, 'id' | 'isActive'>,
+    payload: Omit<SubjectDto, 'id' | 'isActive' | 'assignedClassCount'>,
   ): Promise<SubjectDto> {
     const res = await axiosClient.put<SubjectDto>(`/academics/subjects/${subjectId}`, payload);
     return res.data;
@@ -89,6 +103,8 @@ export const academicsService = {
     classId?: string;
     sectionId?: string;
     studentId?: string;
+    teacherEmployeeId?: string;
+    scope?: 'all' | 'mine';
   }): Promise<TimetableSlotDto[]> {
     const res = await axiosClient.get<TimetableSlotDto[]>('/academics/timetable', { params });
     return res.data;

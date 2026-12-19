@@ -16,6 +16,13 @@ CREATE TABLE IF NOT EXISTS school_tenants (
     "SubscriptionPlan" text NOT NULL,
     "MaxStudents" integer NOT NULL,
     "Status" varchar(24) NOT NULL,
+    "LogoUrl" text NULL,
+    "PanNo" text NULL,
+    "BillPrefix" text NOT NULL DEFAULT 'BILL',
+    "BillFormat" text NOT NULL DEFAULT 'standard',
+    "ResultFormat" text NOT NULL DEFAULT 'standard',
+    "ResultHeaderNote" text NULL,
+    "PrincipalName" text NULL,
     "CreatedAtUtc" timestamptz NOT NULL,
     "UpdatedAtUtc" timestamptz NULL
 );
@@ -28,6 +35,7 @@ CREATE TABLE IF NOT EXISTS app_users (
     "Email" varchar(160) NOT NULL,
     "FullName" text NOT NULL,
     "Phone" text NULL,
+    "PhotoUrl" text NULL,
     "PasswordHash" text NOT NULL,
     "Role" varchar(24) NOT NULL,
     "IsActive" boolean NOT NULL,
@@ -109,6 +117,7 @@ CREATE TABLE IF NOT EXISTS class_rooms (
     "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
     "Name" text NOT NULL,
     "NumericGrade" integer NOT NULL,
+    "ClassTeacherEmployeeId" uuid NULL,
     "CreatedAtUtc" timestamptz NOT NULL,
     "UpdatedAtUtc" timestamptz NULL,
     UNIQUE("SchoolId", "Name")
@@ -130,11 +139,26 @@ CREATE TABLE IF NOT EXISTS subjects (
     "Code" text NOT NULL,
     "Name" text NOT NULL,
     "Type" text NOT NULL,
+    "FullMarks" numeric(6,2) NOT NULL DEFAULT 100,
+    "PassMarks" numeric(6,2) NOT NULL DEFAULT 40,
     "IsActive" boolean NOT NULL,
     "CreatedAtUtc" timestamptz NOT NULL,
     "UpdatedAtUtc" timestamptz NULL,
     UNIQUE("SchoolId", "Code")
 );
+
+CREATE TABLE IF NOT EXISTS class_subjects (
+    "Id" uuid PRIMARY KEY,
+    "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
+    "ClassRoomId" uuid NOT NULL REFERENCES class_rooms("Id") ON DELETE CASCADE,
+    "SubjectId" uuid NOT NULL REFERENCES subjects("Id") ON DELETE CASCADE,
+    "FullMarks" numeric(6,2) NOT NULL DEFAULT 100,
+    "PassMarks" numeric(6,2) NOT NULL DEFAULT 40,
+    "CreatedAtUtc" timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAtUtc" timestamptz NULL,
+    UNIQUE("ClassRoomId", "SubjectId")
+);
+CREATE INDEX IF NOT EXISTS "IX_class_subjects_SchoolId_ClassRoomId" ON class_subjects("SchoolId", "ClassRoomId");
 
 CREATE TABLE IF NOT EXISTS employees (
     "Id" uuid PRIMARY KEY,
@@ -146,6 +170,7 @@ CREATE TABLE IF NOT EXISTS employees (
     "Designation" text NOT NULL,
     "Phone" text NOT NULL,
     "Email" text NOT NULL,
+    "PhotoUrl" text NULL,
     "JoiningDate" date NOT NULL,
     "EmploymentType" varchar(24) NOT NULL,
     "Status" varchar(24) NOT NULL,
@@ -173,6 +198,7 @@ CREATE TABLE IF NOT EXISTS parents (
     "FullName" text NOT NULL,
     "Phone" text NOT NULL,
     "Email" text NOT NULL,
+    "PhotoUrl" text NULL,
     "Occupation" text NULL,
     "CreatedAtUtc" timestamptz NOT NULL,
     "UpdatedAtUtc" timestamptz NULL
@@ -193,6 +219,7 @@ CREATE TABLE IF NOT EXISTS students (
     "RollNo" text NOT NULL,
     "GuardianName" text NOT NULL,
     "GuardianPhone" text NOT NULL,
+    "PhotoUrl" text NULL,
     "Status" varchar(24) NOT NULL,
     "CreatedAtUtc" timestamptz NOT NULL,
     "UpdatedAtUtc" timestamptz NULL,
@@ -288,6 +315,7 @@ CREATE TABLE IF NOT EXISTS exam_marks (
     "StudentId" uuid NOT NULL REFERENCES students("Id") ON DELETE CASCADE,
     "MarksObtained" numeric(8,2) NOT NULL,
     "IsAbsent" boolean NOT NULL,
+    "IsPublished" boolean NOT NULL DEFAULT false,
     "Remarks" text NULL,
     "EnteredByUserId" uuid NOT NULL,
     "CreatedAtUtc" timestamptz NOT NULL,

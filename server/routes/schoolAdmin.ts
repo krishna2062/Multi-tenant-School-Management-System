@@ -13,6 +13,7 @@ import {
   requireAuth,
   requireRoles,
   requireSchoolId,
+  validateImageDataUrl,
   writeAuditLog,
 } from '../security.ts';
 
@@ -61,7 +62,7 @@ usersRouter.get(
 
     const rows = await query<DbUserJoinedRow>(
       `SELECT u."Id", u."SchoolId", s."SchoolCode", s."SchoolName", s."Status" AS "SchoolStatus",
-              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone",
+              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone", u."PhotoUrl",
               u."PasswordHash", u."Role", u."IsActive", u."MustChangePassword", u."LastLoginAtUtc"
          FROM app_users u
          LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
@@ -500,18 +501,30 @@ settingsRouter.get(
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = req.currentUser?.schoolId;
     if (!schoolId) {
+      const platform = await queryOne<{
+        PlatformName: string;
+        DefaultPortalTitle: string;
+        SupportEmail: string;
+      }>('SELECT "PlatformName", "DefaultPortalTitle", "SupportEmail" FROM platform_settings LIMIT 1');
       res.json({
         id: '00000000-0000-0000-0000-000000000000',
         schoolCode: 'PLATFORM',
-        schoolName: 'Digital Administration Desk',
-        portalTitle: 'Digital Administration Desk',
+        schoolName: platform?.PlatformName || 'School Management Platform',
+        portalTitle: platform?.DefaultPortalTitle || 'Super Admin Console',
         tagline: 'Multi-School Academic Platform',
         address: 'Central Platform',
         phone: '—',
-        email: 'support@schoolplatform.local',
+        email: platform?.SupportEmail || 'support@schoolplatform.local',
         currencyCode: 'NPR',
         dateCalendarMode: 'BS',
         activeSessionName: '2082/2083',
+        logoUrl: null,
+        panNo: null,
+        billPrefix: 'BILL',
+        billFormat: 'standard',
+        resultFormat: 'standard',
+        resultHeaderNote: null,
+        principalName: null,
       });
       return;
     }
@@ -528,6 +541,13 @@ settingsRouter.get(
       CurrencyCode: string;
       DateCalendarMode: string;
       ActiveSessionName: string;
+      LogoUrl: string | null;
+      PanNo: string | null;
+      BillPrefix: string | null;
+      BillFormat: string | null;
+      ResultFormat: string | null;
+      ResultHeaderNote: string | null;
+      PrincipalName: string | null;
     }>('SELECT * FROM school_tenants WHERE "Id" = $1', [schoolId]);
     if (!school) {
       throw new HttpError(404, 'School settings not found.', 'NOT_FOUND');
@@ -537,7 +557,7 @@ settingsRouter.get(
       id: school.Id,
       schoolCode: school.SchoolCode,
       schoolName: school.SchoolName,
-      portalTitle: school.PortalTitle,
+      portalTitle: school.PortalTitle || school.SchoolName,
       tagline: school.Tagline,
       address: school.Address,
       phone: school.Phone,
@@ -545,6 +565,13 @@ settingsRouter.get(
       currencyCode: school.CurrencyCode,
       dateCalendarMode: school.DateCalendarMode === 'AD' ? 'AD' : 'BS',
       activeSessionName: school.ActiveSessionName,
+      logoUrl: school.LogoUrl ?? null,
+      panNo: school.PanNo ?? null,
+      billPrefix: school.BillPrefix || 'BILL',
+      billFormat: school.BillFormat || 'standard',
+      resultFormat: school.ResultFormat || 'standard',
+      resultHeaderNote: school.ResultHeaderNote ?? null,
+      principalName: school.PrincipalName ?? null,
     });
   }),
 );
@@ -555,6 +582,22 @@ settingsRouter.put(
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const body = req.body ?? {};
+    const hasLogoField = Object.prototype.hasOwnProperty.call(body, 'logoUrl');
+    const validatedLogo = hasLogoField ? validateImageDataUrl(body.logoUrl, 'School logo') : null;
+    const allowedBillFormats = new Set(['standard', 'modern', 'compact']);
+    const allowedResultFormats = new Set(['standard', 'detailed', 'compact']);
+    const billFormat = allowedBillFormats.has(String(body.billFormat ?? ''))
+      ? String(body.billFormat)
+      : '';
+    const resultFormat = allowedResultFormats.has(String(body.resultFormat ?? ''))
+      ? String(body.resultFormat)
+      : '';
+    const billPrefix = String(body.billPrefix ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]/g, '')
+      .slice(0, 16);
+
     const updated = await queryOne<{
       Id: string;
       SchoolCode: string;
@@ -567,6 +610,13 @@ settingsRouter.put(
       CurrencyCode: string;
       DateCalendarMode: string;
       ActiveSessionName: string;
+      LogoUrl: string | null;
+      PanNo: string | null;
+      BillPrefix: string | null;
+      BillFormat: string | null;
+      ResultFormat: string | null;
+      ResultHeaderNote: string | null;
+      PrincipalName: string | null;
     }>(
       `UPDATE school_tenants
           SET "SchoolName" = COALESCE(NULLIF($1,''), "SchoolName"),
@@ -578,8 +628,15 @@ settingsRouter.put(
               "CurrencyCode" = COALESCE(NULLIF($7,''), "CurrencyCode"),
               "DateCalendarMode" = $8,
               "ActiveSessionName" = COALESCE(NULLIF($9,''), "ActiveSessionName"),
-              "UpdatedAtUtc" = $10
-        WHERE "Id" = $11
+              "LogoUrl" = CASE WHEN $10 THEN $11 ELSE "LogoUrl" END,
+              "PanNo" = COALESCE($12, "PanNo"),
+              "BillPrefix" = COALESCE(NULLIF($13,''), "BillPrefix"),
+              "BillFormat" = COALESCE(NULLIF($14,''), "BillFormat"),
+              "ResultFormat" = COALESCE(NULLIF($15,''), "ResultFormat"),
+              "ResultHeaderNote" = COALESCE($16, "ResultHeaderNote"),
+              "PrincipalName" = COALESCE($17, "PrincipalName"),
+              "UpdatedAtUtc" = $18
+        WHERE "Id" = $19
         RETURNING *`,
       [
         String(body.schoolName ?? '').trim(),
@@ -591,6 +648,16 @@ settingsRouter.put(
         String(body.currencyCode ?? '').trim().toUpperCase(),
         body.dateCalendarMode === 'AD' ? 'AD' : 'BS',
         String(body.activeSessionName ?? '').trim(),
+        hasLogoField,
+        validatedLogo,
+        body.panNo !== undefined ? String(body.panNo ?? '').trim() || null : null,
+        billPrefix,
+        billFormat,
+        resultFormat,
+        body.resultHeaderNote !== undefined
+          ? String(body.resultHeaderNote ?? '').trim() || null
+          : null,
+        body.principalName !== undefined ? String(body.principalName ?? '').trim() || null : null,
         new Date(),
         schoolId,
       ],
@@ -604,7 +671,7 @@ settingsRouter.put(
       id: updated.Id,
       schoolCode: updated.SchoolCode,
       schoolName: updated.SchoolName,
-      portalTitle: updated.PortalTitle,
+      portalTitle: updated.PortalTitle || updated.SchoolName,
       tagline: updated.Tagline,
       address: updated.Address,
       phone: updated.Phone,
@@ -612,6 +679,13 @@ settingsRouter.put(
       currencyCode: updated.CurrencyCode,
       dateCalendarMode: updated.DateCalendarMode === 'AD' ? 'AD' : 'BS',
       activeSessionName: updated.ActiveSessionName,
+      logoUrl: updated.LogoUrl ?? null,
+      panNo: updated.PanNo ?? null,
+      billPrefix: updated.BillPrefix || 'BILL',
+      billFormat: updated.BillFormat || 'standard',
+      resultFormat: updated.ResultFormat || 'standard',
+      resultHeaderNote: updated.ResultHeaderNote ?? null,
+      principalName: updated.PrincipalName ?? null,
     });
   }),
 );
