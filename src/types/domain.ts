@@ -331,13 +331,106 @@ export interface FinanceSummaryDto {
 
 export interface LeaveRequestDto {
   id: string;
+  requesterUserId?: string;
   requesterName: string;
+  requesterRole?: string;
+  requesterPhotoUrl?: string | null;
   scope: 'Staff' | 'Student';
+  studentId?: string | null;
+  studentName?: string | null;
+  studentPhotoUrl?: string | null;
+  studentClass?: string | null;
   leaveType: string;
   fromDate: string;
   toDate: string;
   reason: string;
   status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+  reviewedByName?: string | null;
+  reviewedByRole?: string | null;
+  reviewedByPhotoUrl?: string | null;
+  reviewRemarks?: string | null;
+  reviewedAt?: string | null;
+  createdAt?: string | null;
+}
+
+export interface StudentProfileDetailDto {
+  student: {
+    id: string;
+    userId?: string | null;
+    portalUsername?: string | null;
+    portalEmail?: string | null;
+    admissionNo: string;
+    firstName: string;
+    lastName: string;
+    fullName: string;
+    gender: string;
+    dateOfBirth: string;
+    className: string;
+    sectionName: string;
+    rollNo: string;
+    guardianName: string;
+    guardianPhone: string;
+    photoUrl?: string | null;
+    status: string;
+    classTeacherName?: string | null;
+    classTeacherPhotoUrl?: string | null;
+    admittedAt: string;
+  };
+  parents: Array<{
+    id: string;
+    fullName: string;
+    phone: string;
+    email: string;
+    occupation?: string;
+    relationship: string;
+    isPrimary: boolean;
+    photoUrl?: string | null;
+  }>;
+  attendance: {
+    totalDays: number;
+    presentCount: number;
+    absentCount: number;
+    lateCount: number;
+    excusedCount: number;
+    attendanceRate: number | null;
+    recent: Array<{
+      id: string;
+      date: string;
+      status: string;
+      remarks?: string;
+    }>;
+  };
+  canViewFinance: boolean;
+  finance: {
+    totalGross: number;
+    totalDiscount: number;
+    totalNet: number;
+    totalPaid: number;
+    totalDue: number;
+    status: string;
+    recentInvoices: Array<{
+      id: string;
+      invoiceNo: string;
+      title: string;
+      dueDate: string;
+      netAmount: number;
+      paidAmount: number;
+      balanceAmount: number;
+      status: string;
+    }>;
+  } | null;
+  results: Array<{
+    examinationId: string;
+    examinationName: string;
+    examType: string;
+    examDate: string;
+    totalMarks: number;
+    maxTotalMarks: number;
+    percentage: number;
+    grade: string;
+    passStatus: 'Pass' | 'Fail';
+  }>;
+  leaves: LeaveRequestDto[];
 }
 
 export interface NoticeDto {

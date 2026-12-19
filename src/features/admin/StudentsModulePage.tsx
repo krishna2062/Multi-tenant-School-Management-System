@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Eye, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { DataTable, type DataColumn } from '../../components/tables/DataTable';
 import { SearchBar } from '../../components/tables/SearchBar';
@@ -11,6 +11,7 @@ import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
 import { FormModal } from '../../components/common/FormModal';
 import { ToastContainer } from '../../components/common/ToastContainer';
 import { Avatar } from '../../components/common/Avatar';
+import { StudentProfileModal } from '../../components/common/StudentProfileModal';
 import { DatePickerField, FormField, SelectField } from '../../components/forms/FormFields';
 import { ImageUploadField } from '../../components/forms/ImageUploadField';
 import { useDebounce } from '../../hooks/useDebounce';
@@ -82,6 +83,7 @@ export function StudentsModulePage() {
   const [deleting, setDeleting] = useState(false);
   const [credentialTarget, setCredentialTarget] = useState<StudentDto | null>(null);
   const [editPhotoUrl, setEditPhotoUrl] = useState<string | null>(null);
+  const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
 
   const editForm = useForm<EditStudentValues>({
     resolver: zodResolver(editStudentSchema),
@@ -273,12 +275,16 @@ export function StudentsModulePage() {
       header: 'Student Name',
       sortable: true,
       render: (s) => (
-        <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => setProfileStudentId(s.id)}
+          className="flex items-center gap-2.5 text-left group"
+        >
           <Avatar src={s.photoUrl} name={`${s.firstName} ${s.lastName}`} size="sm" />
-          <span className="font-medium text-slate-900">
+          <span className="font-medium text-[#0a3b54] group-hover:underline">
             {s.firstName} {s.lastName}
           </span>
-        </div>
+        </button>
       ),
     },
     {
@@ -327,6 +333,14 @@ export function StudentsModulePage() {
       header: 'Actions',
       render: (s) => (
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setProfileStudentId(s.id)}
+            className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+          >
+            <Eye className="h-3 w-3" />
+            Profile
+          </button>
           <button
             type="button"
             onClick={() => openEditStudent(s)}
@@ -699,6 +713,12 @@ export function StudentsModulePage() {
         isLoading={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void onDeleteStudent()}
+      />
+
+      <StudentProfileModal
+        studentId={profileStudentId}
+        open={Boolean(profileStudentId)}
+        onClose={() => setProfileStudentId(null)}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

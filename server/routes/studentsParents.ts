@@ -81,7 +81,8 @@ studentsRouter.get(
       `SELECT s."Id", s."UserId", u."Username" AS "PortalUsername",
               s."AdmissionNo", s."FirstName", s."LastName", s."Gender",
               s."DateOfBirth", c."Name" AS "ClassName", sec."Name" AS "SectionName",
-              s."RollNo", s."GuardianName", s."GuardianPhone", s."PhotoUrl", s."Status"
+              s."RollNo", s."GuardianName", s."GuardianPhone",
+              COALESCE(NULLIF(s."PhotoUrl", ''), u."PhotoUrl") AS "PhotoUrl", s."Status"
          FROM students s
          JOIN class_rooms c ON c."Id" = s."ClassRoomId"
          JOIN sections sec ON sec."Id" = s."SectionId"
@@ -583,8 +584,9 @@ studentsRouter.post(
       UserId: string | null;
       FirstName: string;
       LastName: string;
+      PhotoUrl: string | null;
     }>(
-      'SELECT "Id", "UserId", "FirstName", "LastName" FROM students WHERE "Id" = $1 AND "SchoolId" = $2',
+      'SELECT "Id", "UserId", "FirstName", "LastName", "PhotoUrl" FROM students WHERE "Id" = $1 AND "SchoolId" = $2',
       [studentId, schoolId],
     );
     if (!student) {
@@ -610,10 +612,11 @@ studentsRouter.post(
           `UPDATE app_users
               SET "Username" = $1, "NormalizedUsername" = $2,
                   "Email" = COALESCE(NULLIF($3, ''), "Email"),
-                  "PasswordHash" = $4, "MustChangePassword" = $5,
-                  "IsActive" = true, "UpdatedAtUtc" = $6
-            WHERE "Id" = $7 AND "SchoolId" = $8`,
-          [username, norm, email, hash, mustChangePassword, now, student.UserId, schoolId],
+                  "PhotoUrl" = COALESCE(NULLIF("PhotoUrl", ''), $4),
+                  "PasswordHash" = $5, "MustChangePassword" = $6,
+                  "IsActive" = true, "UpdatedAtUtc" = $7
+            WHERE "Id" = $8 AND "SchoolId" = $9`,
+          [username, norm, email, student.PhotoUrl, hash, mustChangePassword, now, student.UserId, schoolId],
           client,
         );
         return student.UserId;
@@ -631,9 +634,9 @@ studentsRouter.post(
       const newUserId = crypto.randomUUID();
       await query(
         `INSERT INTO app_users (
-          "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName",
+          "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "PhotoUrl",
           "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedByUserId", "CreatedAtUtc"
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,'Student',true,$8,$9,$10)`,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Student',true,$9,$10,$11)`,
         [
           newUserId,
           schoolId,
@@ -641,6 +644,7 @@ studentsRouter.post(
           norm,
           email || `${username}@student.local`,
           `${student.FirstName} ${student.LastName}`,
+          student.PhotoUrl,
           hash,
           mustChangePassword,
           actor.userId,
@@ -724,6 +728,382 @@ studentsRouter.delete(
   }),
 );
 
+studentsRouter.get(
+  '/:studentId/profile',
+  requireRoles('admin', 'teacher', 'hr', 'accountant', 'parent', 'student'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const schoolId = requireSchoolId(req);
+    const actor = req.currentUser!;
+    const studentId = assertUuid(req.params.studentId, 'studentId');
+
+    const stu = await queryOne<{
+      Id: string;
+      UserId: string | null;
+      PortalUsername: string | null;
+      PortalEmail: string | null;
+      AdmissionNo: string;
+      FirstName: string;
+      LastName: string;
+      Gender: string;
+      DateOfBirth: Date | string;
+      ClassRoomId: string;
+      ClassName: string;
+      SectionName: string;
+      RollNo: string;
+      GuardianName: string;
+      GuardianPhone: string;
+      PhotoUrl: string | null;
+      Status: string;
+      CreatedAtUtc: Date;
+      ClassTeacherName: string | null;
+      ClassTeacherPhotoUrl: string | null;
+    }>(
+      `SELECT s."Id", s."UserId", u."Username" AS "PortalUsername", u."Email" AS "PortalEmail",
+              s."AdmissionNo", s."FirstName", s."LastName", s."Gender", s."DateOfBirth",
+              s."ClassRoomId", c."Name" AS "ClassName", sec."Name" AS "SectionName", s."RollNo",
+              s."GuardianName", s."GuardianPhone",
+              COALESCE(NULLIF(s."PhotoUrl", ''), u."PhotoUrl") AS "PhotoUrl",
+              s."Status", s."CreatedAtUtc",
+              ct."FullName" AS "ClassTeacherName",
+              COALESCE(NULLIF(ct."PhotoUrl", ''), ctu."PhotoUrl") AS "ClassTeacherPhotoUrl"
+         FROM students s
+         JOIN class_rooms c ON c."Id" = s."ClassRoomId"
+         JOIN sections sec ON sec."Id" = s."SectionId"
+         LEFT JOIN app_users u ON u."Id" = s."UserId"
+         LEFT JOIN employees ct ON ct."Id" = c."ClassTeacherEmployeeId"
+         LEFT JOIN app_users ctu ON ctu."Id" = ct."UserId"
+        WHERE s."Id" = $1 AND s."SchoolId" = $2
+        LIMIT 1`,
+      [studentId, schoolId],
+    );
+
+    if (!stu) {
+      throw new HttpError(404, 'Student record not found.', 'NOT_FOUND');
+    }
+
+    if (actor.role === 'student' && stu.UserId !== actor.userId) {
+      throw new HttpError(403, 'You can only view your own student profile.', 'FORBIDDEN');
+    }
+    if (actor.role === 'parent') {
+      const link = await queryOne<{ Id: string }>(
+        `SELECT sp."Id"
+           FROM student_parents sp
+           JOIN parents p ON p."Id" = sp."ParentId"
+          WHERE sp."StudentId" = $1 AND p."UserId" = $2 AND p."SchoolId" = $3
+          LIMIT 1`,
+        [studentId, actor.userId, schoolId],
+      );
+      if (!link) {
+        throw new HttpError(403, 'You can only view linked children profiles.', 'FORBIDDEN');
+      }
+    }
+
+    const parentRows = await query<{
+      Id: string;
+      FullName: string;
+      Phone: string;
+      Email: string;
+      Occupation: string | null;
+      Relationship: string;
+      IsPrimary: boolean;
+      PhotoUrl: string | null;
+    }>(
+      `SELECT p."Id", p."FullName", p."Phone", p."Email", p."Occupation",
+              sp."Relationship", sp."IsPrimary",
+              COALESCE(NULLIF(p."PhotoUrl", ''), pu."PhotoUrl") AS "PhotoUrl"
+         FROM student_parents sp
+         JOIN parents p ON p."Id" = sp."ParentId"
+         LEFT JOIN app_users pu ON pu."Id" = p."UserId"
+        WHERE sp."StudentId" = $1 AND sp."SchoolId" = $2
+        ORDER BY sp."IsPrimary" DESC, p."FullName" ASC`,
+      [studentId, schoolId],
+    );
+
+    const attCounts = await queryOne<{
+      Total: string;
+      Present: string;
+      Absent: string;
+      Late: string;
+      Excused: string;
+    }>(
+      `SELECT COUNT(*)::text AS "Total",
+              COUNT(*) FILTER (WHERE "Status" = 'Present')::text AS "Present",
+              COUNT(*) FILTER (WHERE "Status" = 'Absent')::text AS "Absent",
+              COUNT(*) FILTER (WHERE "Status" = 'Late')::text AS "Late",
+              COUNT(*) FILTER (WHERE "Status" = 'Excused')::text AS "Excused"
+         FROM attendance_records
+        WHERE "StudentId" = $1 AND "SchoolId" = $2`,
+      [studentId, schoolId],
+    );
+
+    const recentAtt = await query<{
+      Id: string;
+      AttendanceDate: Date | string;
+      Status: string;
+      Remarks: string | null;
+    }>(
+      `SELECT "Id", "AttendanceDate", "Status", "Remarks"
+         FROM attendance_records
+        WHERE "StudentId" = $1 AND "SchoolId" = $2
+        ORDER BY "AttendanceDate" DESC
+        LIMIT 12`,
+      [studentId, schoolId],
+    );
+
+    const totalDays = Number(attCounts?.Total ?? 0);
+    const presentCount = Number(attCounts?.Present ?? 0);
+    const lateCount = Number(attCounts?.Late ?? 0);
+    const absentCount = Number(attCounts?.Absent ?? 0);
+    const excusedCount = Number(attCounts?.Excused ?? 0);
+
+    const canViewFinance = ['admin', 'accountant', 'parent', 'student'].includes(actor.role);
+    let finance: {
+      totalGross: number;
+      totalDiscount: number;
+      totalNet: number;
+      totalPaid: number;
+      totalDue: number;
+      status: string;
+      recentInvoices: Array<{
+        id: string;
+        invoiceNo: string;
+        title: string;
+        dueDate: string;
+        netAmount: number;
+        paidAmount: number;
+        balanceAmount: number;
+        status: string;
+      }>;
+    } | null = null;
+
+    if (canViewFinance) {
+      const invRows = await query<{
+        Id: string;
+        InvoiceNo: string;
+        Title: string;
+        DueDate: Date | string;
+        GrossAmount: string;
+        DiscountAmount: string;
+        NetAmount: string;
+        PaidAmount: string;
+        BalanceAmount: string;
+        Status: string;
+      }>(
+        `SELECT "Id", "InvoiceNo", "Title", "DueDate",
+                "GrossAmount"::text, "DiscountAmount"::text, "NetAmount"::text,
+                "PaidAmount"::text, "BalanceAmount"::text, "Status"
+           FROM student_fee_invoices
+          WHERE "StudentId" = $1 AND "SchoolId" = $2 AND "Status" <> 'Void'
+          ORDER BY "CreatedAtUtc" DESC`,
+        [studentId, schoolId],
+      );
+      const totalGross = invRows.reduce((acc, r) => acc + Number(r.GrossAmount), 0);
+      const totalDiscount = invRows.reduce((acc, r) => acc + Number(r.DiscountAmount), 0);
+      const totalNet = invRows.reduce((acc, r) => acc + Number(r.NetAmount), 0);
+      const totalPaid = invRows.reduce((acc, r) => acc + Number(r.PaidAmount), 0);
+      const totalDue = invRows.reduce((acc, r) => acc + Number(r.BalanceAmount), 0);
+      const finStatus =
+        invRows.length === 0 ? 'No Invoices' : totalDue <= 0 ? 'Paid' : totalPaid > 0 ? 'Partial' : 'Unpaid';
+      finance = {
+        totalGross,
+        totalDiscount,
+        totalNet,
+        totalPaid,
+        totalDue,
+        status: finStatus,
+        recentInvoices: invRows.slice(0, 8).map((r) => ({
+          id: r.Id,
+          invoiceNo: r.InvoiceNo,
+          title: r.Title,
+          dueDate: toDateStr(r.DueDate),
+          netAmount: Number(r.NetAmount),
+          paidAmount: Number(r.PaidAmount),
+          balanceAmount: Number(r.BalanceAmount),
+          status: r.Status,
+        })),
+      };
+    }
+
+    const publishedMarks = await query<{
+      ExaminationId: string;
+      ExaminationName: string;
+      ExamType: string;
+      StartDate: Date | string;
+      TotalObtained: string;
+      MaxTotal: string;
+      AnyFailed: boolean;
+    }>(
+      `SELECT ex."Id" AS "ExaminationId", ex."Name" AS "ExaminationName", ex."ExamType", ex."StartDate",
+              SUM(CASE WHEN m."IsAbsent" THEN 0 ELSE m."MarksObtained" END)::text AS "TotalObtained",
+              SUM(COALESCE(cs."FullMarks", es."MaxMarks", sub."FullMarks", 100))::text AS "MaxTotal",
+              BOOL_OR(m."IsAbsent" OR m."MarksObtained" < COALESCE(cs."PassMarks", es."PassMarks", sub."PassMarks", 40)) AS "AnyFailed"
+         FROM exam_marks m
+         JOIN examinations ex ON ex."Id" = m."ExaminationId"
+         JOIN subjects sub ON sub."Id" = m."SubjectId"
+         LEFT JOIN exam_subjects es ON es."ExaminationId" = m."ExaminationId" AND es."ClassRoomId" = $3 AND es."SubjectId" = m."SubjectId"
+         LEFT JOIN class_subjects cs ON cs."ClassRoomId" = $3 AND cs."SubjectId" = m."SubjectId"
+        WHERE m."StudentId" = $1 AND m."SchoolId" = $2 AND m."IsPublished" = true
+        GROUP BY ex."Id", ex."Name", ex."ExamType", ex."StartDate"
+        ORDER BY ex."StartDate" DESC`,
+      [studentId, schoolId, stu.ClassRoomId],
+    );
+
+    const results = publishedMarks.map((r) => {
+      const total = Number(r.TotalObtained) || 0;
+      const maxTotal = Number(r.MaxTotal) || 0;
+      const pct = maxTotal > 0 ? Math.round((total * 1000) / maxTotal) / 10 : 0;
+      let grade = 'F';
+      if (pct >= 90) grade = 'A+';
+      else if (pct >= 80) grade = 'A';
+      else if (pct >= 70) grade = 'B+';
+      else if (pct >= 60) grade = 'B';
+      else if (pct >= 50) grade = 'C+';
+      else if (pct >= 40) grade = 'C';
+      return {
+        examinationId: r.ExaminationId,
+        examinationName: r.ExaminationName,
+        examType: r.ExamType,
+        examDate: toDateStr(r.StartDate),
+        totalMarks: total,
+        maxTotalMarks: maxTotal,
+        percentage: pct,
+        grade,
+        passStatus: r.AnyFailed ? 'Fail' : 'Pass',
+      };
+    });
+
+    const leaveConditions: string[] = [`l."SchoolId" = $1`];
+    const leaveParams: unknown[] = [schoolId, studentId];
+    if (stu.UserId) {
+      leaveParams.push(stu.UserId);
+      leaveConditions.push(`(l."StudentId" = $2 OR l."RequesterUserId" = $3)`);
+    } else {
+      leaveConditions.push(`l."StudentId" = $2`);
+    }
+
+    const leaveRows = await query<{
+      Id: string;
+      RequesterUserId: string;
+      RequesterName: string;
+      RequesterFullName: string | null;
+      RequesterRole: string | null;
+      RequesterPhotoUrl: string | null;
+      Scope: string;
+      StudentId: string | null;
+      LeaveType: string;
+      FromDate: Date | string;
+      ToDate: Date | string;
+      Reason: string;
+      Status: string;
+      ReviewedByUserId: string | null;
+      ReviewedByName: string | null;
+      ReviewedByRole: string | null;
+      ReviewedByPhotoUrl: string | null;
+      ReviewRemarks: string | null;
+      ReviewedAtUtc: Date | null;
+      CreatedAtUtc: Date;
+    }>(
+      `SELECT l."Id", l."RequesterUserId", l."RequesterName",
+              ru."FullName" AS "RequesterFullName", ru."Role" AS "RequesterRole",
+              COALESCE(
+                NULLIF(ru."PhotoUrl", ''),
+                (SELECT e1."PhotoUrl" FROM employees e1 WHERE e1."UserId" = ru."Id" LIMIT 1),
+                (SELECT s1."PhotoUrl" FROM students s1 WHERE s1."UserId" = ru."Id" LIMIT 1),
+                (SELECT p1."PhotoUrl" FROM parents p1 WHERE p1."UserId" = ru."Id" LIMIT 1)
+              ) AS "RequesterPhotoUrl",
+              l."Scope", l."StudentId", l."LeaveType", l."FromDate", l."ToDate",
+              l."Reason", l."Status", l."ReviewedByUserId",
+              rev."FullName" AS "ReviewedByName", rev."Role" AS "ReviewedByRole",
+              COALESCE(
+                NULLIF(rev."PhotoUrl", ''),
+                (SELECT e2."PhotoUrl" FROM employees e2 WHERE e2."UserId" = rev."Id" LIMIT 1)
+              ) AS "ReviewedByPhotoUrl",
+              l."ReviewRemarks", l."ReviewedAtUtc", l."CreatedAtUtc"
+         FROM leave_requests l
+         LEFT JOIN app_users ru ON ru."Id" = l."RequesterUserId"
+         LEFT JOIN app_users rev ON rev."Id" = l."ReviewedByUserId"
+        WHERE ${leaveConditions.join(' AND ')}
+        ORDER BY l."CreatedAtUtc" DESC`,
+      leaveParams,
+    );
+
+    res.json({
+      student: {
+        id: stu.Id,
+        userId: stu.UserId,
+        portalUsername: stu.PortalUsername,
+        portalEmail: stu.PortalEmail,
+        admissionNo: stu.AdmissionNo,
+        firstName: stu.FirstName,
+        lastName: stu.LastName,
+        fullName: `${stu.FirstName} ${stu.LastName}`,
+        gender: stu.Gender,
+        dateOfBirth: toDateStr(stu.DateOfBirth),
+        className: stu.ClassName,
+        sectionName: stu.SectionName,
+        rollNo: stu.RollNo,
+        guardianName: stu.GuardianName,
+        guardianPhone: stu.GuardianPhone,
+        photoUrl: stu.PhotoUrl ?? null,
+        status: stu.Status,
+        classTeacherName: stu.ClassTeacherName,
+        classTeacherPhotoUrl: stu.ClassTeacherPhotoUrl ?? null,
+        admittedAt: new Date(stu.CreatedAtUtc).toISOString(),
+      },
+      parents: parentRows.map((p) => ({
+        id: p.Id,
+        fullName: p.FullName,
+        phone: p.Phone,
+        email: p.Email,
+        occupation: p.Occupation ?? undefined,
+        relationship: p.Relationship,
+        isPrimary: p.IsPrimary,
+        photoUrl: p.PhotoUrl ?? null,
+      })),
+      attendance: {
+        totalDays,
+        presentCount,
+        absentCount,
+        lateCount,
+        excusedCount,
+        attendanceRate:
+          totalDays > 0 ? Math.round(((presentCount + lateCount) * 1000) / totalDays) / 10 : null,
+        recent: recentAtt.map((a) => ({
+          id: a.Id,
+          date: toDateStr(a.AttendanceDate),
+          status: a.Status,
+          remarks: a.Remarks ?? undefined,
+        })),
+      },
+      canViewFinance,
+      finance,
+      results,
+      leaves: leaveRows.map((l) => ({
+        id: l.Id,
+        requesterName: l.RequesterFullName || l.RequesterName,
+        requesterRole: l.RequesterRole ? String(l.RequesterRole).toLowerCase() : undefined,
+        requesterPhotoUrl: l.RequesterPhotoUrl ?? null,
+        studentId: l.StudentId ?? stu.Id,
+        studentName: `${stu.FirstName} ${stu.LastName}`,
+        studentPhotoUrl: stu.PhotoUrl ?? null,
+        studentClass: `${stu.ClassName} · ${stu.SectionName}`,
+        scope: l.Scope,
+        leaveType: l.LeaveType,
+        fromDate: toDateStr(l.FromDate),
+        toDate: toDateStr(l.ToDate),
+        reason: l.Reason,
+        status: l.Status,
+        reviewedByName: l.ReviewedByName ?? null,
+        reviewedByRole: l.ReviewedByRole ? String(l.ReviewedByRole).toLowerCase() : null,
+        reviewedByPhotoUrl: l.ReviewedByPhotoUrl ?? null,
+        reviewRemarks: l.ReviewRemarks ?? null,
+        reviewedAt: l.ReviewedAtUtc ? new Date(l.ReviewedAtUtc).toISOString() : null,
+        createdAt: new Date(l.CreatedAtUtc).toISOString(),
+      })),
+    });
+  }),
+);
+
 export const parentsRouter = Router();
 parentsRouter.use(requireAuth);
 
@@ -761,9 +1141,11 @@ parentsRouter.get(
       Occupation: string | null;
       LinkedStudentCount: string;
     }>(
-      `SELECT p."Id", p."FullName", p."Phone", p."Email", p."PhotoUrl", p."Occupation",
+      `SELECT p."Id", p."FullName", p."Phone", p."Email",
+              COALESCE(NULLIF(p."PhotoUrl", ''), u."PhotoUrl") AS "PhotoUrl", p."Occupation",
               (SELECT COUNT(*) FROM student_parents sp WHERE sp."ParentId" = p."Id")::text AS "LinkedStudentCount"
          FROM parents p
+         LEFT JOIN app_users u ON u."Id" = p."UserId"
          ${whereClause}
          ORDER BY p."CreatedAtUtc" DESC
          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -956,7 +1338,8 @@ parentsRouter.get(
       PendingFeeAmount: string;
     }>(
       `SELECT st."Id" AS "StudentId", st."AdmissionNo", st."FirstName", st."LastName",
-              c."Name" AS "ClassName", sec."Name" AS "SectionName", st."RollNo", st."PhotoUrl",
+              c."Name" AS "ClassName", sec."Name" AS "SectionName", st."RollNo",
+              COALESCE(NULLIF(st."PhotoUrl", ''), su."PhotoUrl") AS "PhotoUrl",
               (SELECT COUNT(*) FROM attendance_records a WHERE a."StudentId" = st."Id")::text AS "AttTotal",
               (SELECT COUNT(*) FROM attendance_records a WHERE a."StudentId" = st."Id" AND a."Status" IN ('Present','Late'))::text AS "AttPresent",
               COALESCE((SELECT SUM(i."BalanceAmount") FROM student_fee_invoices i WHERE i."StudentId" = st."Id" AND i."Status" <> 'Void'), 0)::text AS "PendingFeeAmount"
@@ -965,6 +1348,7 @@ parentsRouter.get(
          JOIN students st ON st."Id" = sp."StudentId"
          JOIN class_rooms c ON c."Id" = st."ClassRoomId"
          JOIN sections sec ON sec."Id" = st."SectionId"
+         LEFT JOIN app_users su ON su."Id" = st."UserId"
         WHERE p."SchoolId" = $1 AND p."UserId" = $2`,
       [schoolId, userId],
     );

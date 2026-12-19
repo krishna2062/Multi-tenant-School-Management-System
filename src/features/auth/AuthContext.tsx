@@ -28,6 +28,7 @@ interface AuthContextValue {
   isInitializing: boolean;
   login: (payload: LoginRequestDto) => Promise<void>;
   logout: () => Promise<void>;
+  updateUser: (next: UserProfile) => void;
   updateLocalSchoolSettings: (next: SchoolSettingsDto) => void;
 }
 
@@ -159,6 +160,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     navigate('/login', { replace: true });
   }, [navigate]);
 
+  const updateUser = useCallback((next: UserProfile) => {
+    setUser(next);
+  }, []);
+
   const updateLocalSchoolSettings = useCallback((next: SchoolSettingsDto) => {
     setSchoolSettings(next);
   }, []);
@@ -172,6 +177,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isInitializing,
         login,
         logout,
+        updateUser,
         updateLocalSchoolSettings,
       }}
     >

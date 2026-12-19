@@ -21,6 +21,11 @@ export const authService = {
     return res.data;
   },
 
+  async updateMyPhoto(photoUrl: string | null): Promise<UserProfile> {
+    const res = await axiosClient.patch<UserProfile>('/auth/me/photo', { photoUrl });
+    return res.data;
+  },
+
   async changePassword(payload: {
     currentPassword: string;
     newPassword: string;

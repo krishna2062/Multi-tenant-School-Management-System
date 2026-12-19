@@ -21,9 +21,11 @@ import { DataTable, type DataColumn } from '../../components/tables/DataTable';
 import { SearchBar } from '../../components/tables/SearchBar';
 import { FormModal } from '../../components/common/FormModal';
 import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
-import { EmptyState } from '../../components/common/StateViews';
+import { EmptyState, ErrorState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
 import { Avatar } from '../../components/common/Avatar';
+import { LeaveMessageCard } from '../../components/common/LeaveMessageCard';
+import { StudentProfileModal } from '../../components/common/StudentProfileModal';
 import {
   DatePickerField,
   FormField,
@@ -617,6 +619,7 @@ export function HrLeavesPage() {
   const [rows, setRows] = useState<LeaveRequestDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
 
   const loadLeaves = useCallback(async () => {
     setLoading(true);
@@ -634,9 +637,13 @@ export function HrLeavesPage() {
     void loadLeaves();
   }, [loadLeaves]);
 
-  const handleReview = async (leave: LeaveRequestDto, decision: 'Approved' | 'Rejected') => {
+  const handleReview = async (
+    leave: LeaveRequestDto,
+    decision: 'Approved' | 'Rejected',
+    remarks: string,
+  ) => {
     try {
-      await hrService.reviewLeaveRequest(leave.id, decision);
+      await hrService.reviewLeaveRequest(leave.id, decision, remarks || undefined);
       pushToast({ variant: 'success', title: `Leave ${decision}` });
       void loadLeaves();
     } catch (err) {
@@ -648,56 +655,42 @@ export function HrLeavesPage() {
     }
   };
 
-  const cols: DataColumn<LeaveRequestDto>[] = [
-    { key: 'req', header: 'Requester', render: (l) => `${l.requesterName} (${l.scope})` },
-    { key: 'type', header: 'Leave Type', render: (l) => l.leaveType },
-    { key: 'dates', header: 'Duration', render: (l) => `${formatDateShort(l.fromDate)} – ${formatDateShort(l.toDate)}` },
-    { key: 'reason', header: 'Reason', render: (l) => l.reason },
-    { key: 'status', header: 'Status', render: (l) => l.status },
-    {
-      key: 'actions',
-      header: 'Review',
-      render: (l) =>
-        l.status === 'Pending' ? (
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => void handleReview(l, 'Approved')}
-              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
-            >
-              <CheckCircle2 className="h-3 w-3" />
-              Approve
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleReview(l, 'Rejected')}
-              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
-            >
-              <XCircle className="h-3 w-3" />
-              Reject
-            </button>
-          </div>
-        ) : (
-          <span className="text-xs text-slate-400">Reviewed</span>
-        ),
-    },
-  ];
-
   return (
     <DashboardLayout
       expectedRole="hr"
       title="Leave Management & Approvals"
-      subtitle="Review and approve staff leave applications"
+      subtitle="Read staff and student leave messages and send approval or rejection replies"
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        error={apiError}
-        onRetry={() => void loadLeaves()}
-        emptyTitle="No leave requests pending"
-        emptyDescription="Staff leave requests awaiting HR approval will appear here."
+      {loading ? (
+        <div className="rounded-xl border border-slate-200 bg-white py-12 text-center text-sm text-slate-500">
+          Loading leave messages...
+        </div>
+      ) : apiError ? (
+        <ErrorState message={apiError} onRetry={() => void loadLeaves()} />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={<CalendarOff className="h-5 w-5" />}
+          title="No leave requests pending"
+          description="Staff and student leave messages awaiting review will appear here."
+        />
+      ) : (
+        <div className="space-y-3">
+          {rows.map((leave) => (
+            <LeaveMessageCard
+              key={leave.id}
+              leave={leave}
+              canReview
+              onReview={handleReview}
+              onStudentClick={(id) => setProfileStudentId(id)}
+            />
+          ))}
+        </div>
+      )}
+      <StudentProfileModal
+        studentId={profileStudentId}
+        open={Boolean(profileStudentId)}
+        onClose={() => setProfileStudentId(null)}
+        onLeaveUpdated={() => void loadLeaves()}
       />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>

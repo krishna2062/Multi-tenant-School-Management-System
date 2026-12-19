@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { ShieldCheck } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { Avatar } from '../../components/common/Avatar';
+import { ImageUploadField } from '../../components/forms/ImageUploadField';
 import { FormField } from '../../components/forms/FormFields';
 import { ToastContainer } from '../../components/common/ToastContainer';
 import { useToastState } from '../../hooks/useToast';
@@ -26,8 +29,31 @@ const passwordSchema = z
 type PasswordFormValues = z.infer<typeof passwordSchema>;
 
 export function ProfileSettingsPage() {
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
   const { toasts, pushToast, dismissToast } = useToastState();
+  const [photoDraft, setPhotoDraft] = useState<string | null>(user?.avatarUrl ?? null);
+  const [savingPhoto, setSavingPhoto] = useState(false);
+
+  useEffect(() => {
+    setPhotoDraft(user?.avatarUrl ?? null);
+  }, [user?.avatarUrl]);
+
+  useEffect(() => {
+    let active = true;
+    authService
+      .getMe()
+      .then((fresh) => {
+        if (!active) return;
+        updateUser(fresh);
+        setPhotoDraft(fresh.avatarUrl ?? null);
+      })
+      .catch(() => {
+        // Keep current cached user profile
+      });
+    return () => {
+      active = false;
+    };
+  }, [updateUser]);
 
   const {
     register,
@@ -41,6 +67,27 @@ export function ProfileSettingsPage() {
   if (!user) return null;
 
   const portal = ROLE_PORTALS[user.role];
+
+  const handleSavePhoto = async () => {
+    setSavingPhoto(true);
+    try {
+      const updated = await authService.updateMyPhoto(photoDraft);
+      updateUser(updated);
+      pushToast({
+        variant: 'success',
+        title: 'Profile Photo Updated',
+        description: 'Your profile picture has been saved.',
+      });
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Photo Update Failed',
+        description: (err as { message?: string })?.message || 'Unable to save profile photo.',
+      });
+    } finally {
+      setSavingPhoto(false);
+    }
+  };
 
   const onChangePassword = async (values: PasswordFormValues) => {
     try {
@@ -72,16 +119,9 @@ export function ProfileSettingsPage() {
     >
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-6">
-          <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#0a3b54] text-sm font-bold text-white">
-              {user.fullName
-                .split(' ')
-                .map((p) => p[0])
-                .slice(0, 2)
-                .join('')
-                .toUpperCase()}
-            </div>
-            <div>
+          <div className="flex flex-wrap items-center gap-4 border-b border-slate-100 pb-4">
+            <Avatar src={user.avatarUrl} name={user.fullName} size="xl" />
+            <div className="min-w-0 flex-1">
               <h2 className="text-base font-semibold text-slate-900">
                 {user.fullName}
               </h2>
@@ -89,6 +129,35 @@ export function ProfileSettingsPage() {
                 {portal.label} · @{user.username}
               </p>
             </div>
+          </div>
+
+          <div className="mt-4 space-y-3 border-b border-slate-100 pb-5">
+            <ImageUploadField
+              label="Profile Photo"
+              value={photoDraft}
+              onChange={setPhotoDraft}
+              shape="circle"
+              helperText="Update your profile picture (JPG, PNG, or WebP)."
+            />
+            {photoDraft !== (user.avatarUrl ?? null) && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingPhoto}
+                  onClick={() => void handleSavePhoto()}
+                  className="rounded-lg bg-[#0a3b54] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#082f44] disabled:opacity-60"
+                >
+                  {savingPhoto ? 'Saving...' : 'Save Photo'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPhotoDraft(user.avatarUrl ?? null)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
 
           <dl className="mt-5 grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">

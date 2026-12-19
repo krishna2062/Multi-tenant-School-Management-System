@@ -16,6 +16,7 @@ import {
 import { AdminDashboardPage } from '../features/admin/AdminDashboardPage';
 import { StudentsModulePage } from '../features/admin/StudentsModulePage';
 import { AcademicsModulePage } from '../features/admin/AcademicsModulePage';
+import { AdminLeavesPage } from '../features/admin/AdminLeavesPage';
 import { UsersRolesPage } from '../features/admin/UsersRolesPage';
 import { SchoolSettingsPage } from '../features/admin/SchoolSettingsPage';
 import {
@@ -126,6 +127,7 @@ export function AppRouter() {
         <Route path="/admin/exams" element={<AdminExamsPage />} />
         <Route path="/admin/homework" element={<AdminHomeworkPage />} />
         <Route path="/admin/finance" element={<AdminFinancePage />} />
+        <Route path="/admin/leaves" element={<AdminLeavesPage />} />
         <Route path="/admin/notices" element={<AdminNoticesPage />} />
         <Route path="/admin/reports" element={<AdminReportsPage />} />
         <Route path="/admin/users" element={<UsersRolesPage />} />

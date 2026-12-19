@@ -15,8 +15,23 @@ import {
   requireAuth,
   signAccessToken,
   toRoleKey,
+  validateImageDataUrl,
   verifyPassword,
 } from '../security.ts';
+
+const USER_PROFILE_SELECT = `
+  SELECT u."Id", u."SchoolId", s."SchoolCode", s."SchoolName", s."Status" AS "SchoolStatus",
+         u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone",
+         COALESCE(
+           NULLIF(u."PhotoUrl", ''),
+           (SELECT st."PhotoUrl" FROM students st WHERE st."UserId" = u."Id" AND NULLIF(st."PhotoUrl", '') IS NOT NULL LIMIT 1),
+           (SELECT p."PhotoUrl" FROM parents p WHERE p."UserId" = u."Id" AND NULLIF(p."PhotoUrl", '') IS NOT NULL LIMIT 1),
+           (SELECT e."PhotoUrl" FROM employees e WHERE e."UserId" = u."Id" AND NULLIF(e."PhotoUrl", '') IS NOT NULL LIMIT 1)
+         ) AS "PhotoUrl",
+         u."PasswordHash", u."Role", u."IsActive", u."MustChangePassword", u."LastLoginAtUtc"
+    FROM app_users u
+    LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
+`;
 
 const REFRESH_COOKIE_NAME = 'dad_refresh_token';
 
@@ -80,11 +95,7 @@ authRouter.post(
 
     const normalized = username.toUpperCase();
     const user = await queryOne<DbUserJoinedRow>(
-      `SELECT u."Id", u."SchoolId", s."SchoolCode", s."SchoolName", s."Status" AS "SchoolStatus",
-              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone", u."PhotoUrl",
-              u."PasswordHash", u."Role", u."IsActive", u."MustChangePassword", u."LastLoginAtUtc"
-         FROM app_users u
-         LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
+      `${USER_PROFILE_SELECT}
         WHERE u."NormalizedUsername" = $1
         LIMIT 1`,
       [normalized],
@@ -179,11 +190,7 @@ authRouter.post(
     }
 
     const user = await queryOne<DbUserJoinedRow>(
-      `SELECT u."Id", u."SchoolId", s."SchoolCode", s."SchoolName", s."Status" AS "SchoolStatus",
-              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone", u."PhotoUrl",
-              u."PasswordHash", u."Role", u."IsActive", u."MustChangePassword", u."LastLoginAtUtc"
-         FROM app_users u
-         LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
+      `${USER_PROFILE_SELECT}
         WHERE u."Id" = $1
         LIMIT 1`,
       [tokenRow.UserId],
@@ -274,11 +281,7 @@ authRouter.get(
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const userId = req.currentUser?.userId;
     const user = await queryOne<DbUserJoinedRow>(
-      `SELECT u."Id", u."SchoolId", s."SchoolCode", s."SchoolName", s."Status" AS "SchoolStatus",
-              u."Username", u."NormalizedUsername", u."Email", u."FullName", u."Phone", u."PhotoUrl",
-              u."PasswordHash", u."Role", u."IsActive", u."MustChangePassword", u."LastLoginAtUtc"
-         FROM app_users u
-         LEFT JOIN school_tenants s ON s."Id" = u."SchoolId"
+      `${USER_PROFILE_SELECT}
         WHERE u."Id" = $1
         LIMIT 1`,
       [userId],
@@ -288,6 +291,50 @@ authRouter.get(
       throw new HttpError(404, 'User account not found.', 'NOT_FOUND');
     }
 
+    res.json(mapUserProfile(user));
+  }),
+);
+
+authRouter.patch(
+  '/me/photo',
+  requireAuth,
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const userId = req.currentUser!.userId;
+    const photoUrl = validateImageDataUrl(req.body?.photoUrl, 'Profile photo');
+    const now = new Date();
+
+    await withTransaction(async (client) => {
+      await query(
+        'UPDATE app_users SET "PhotoUrl" = $1, "UpdatedAtUtc" = $2 WHERE "Id" = $3',
+        [photoUrl, now, userId],
+        client,
+      );
+      await query(
+        'UPDATE students SET "PhotoUrl" = $1, "UpdatedAtUtc" = $2 WHERE "UserId" = $3',
+        [photoUrl, now, userId],
+        client,
+      );
+      await query(
+        'UPDATE parents SET "PhotoUrl" = $1, "UpdatedAtUtc" = $2 WHERE "UserId" = $3',
+        [photoUrl, now, userId],
+        client,
+      );
+      await query(
+        'UPDATE employees SET "PhotoUrl" = $1, "UpdatedAtUtc" = $2 WHERE "UserId" = $3',
+        [photoUrl, now, userId],
+        client,
+      );
+    });
+
+    const user = await queryOne<DbUserJoinedRow>(
+      `${USER_PROFILE_SELECT}
+        WHERE u."Id" = $1
+        LIMIT 1`,
+      [userId],
+    );
+    if (!user) {
+      throw new HttpError(404, 'User account not found.', 'NOT_FOUND');
+    }
     res.json(mapUserProfile(user));
   }),
 );

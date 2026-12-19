@@ -1106,7 +1106,7 @@ hrRouter.get(
               u."Role" AS "PortalRole", u."IsActive" AS "PortalIsActive",
               e."EmployeeCode", e."FullName", d."Name" AS "DepartmentName",
               e."Designation", e."Phone", e."Email", e."JoiningDate",
-              e."EmploymentType", e."Status", COALESCE(e."PhotoUrl", u."PhotoUrl") AS "PhotoUrl"
+              e."EmploymentType", e."Status", COALESCE(NULLIF(e."PhotoUrl", ''), u."PhotoUrl") AS "PhotoUrl"
          FROM employees e
          JOIN departments d ON d."Id" = e."DepartmentId"
          LEFT JOIN app_users u ON u."Id" = e."UserId"
@@ -1479,8 +1479,9 @@ hrRouter.post(
       FullName: string;
       Email: string;
       Phone: string;
+      PhotoUrl: string | null;
     }>(
-      'SELECT "Id", "UserId", "FullName", "Email", "Phone" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2',
+      'SELECT "Id", "UserId", "FullName", "Email", "Phone", "PhotoUrl" FROM employees WHERE "Id" = $1 AND "SchoolId" = $2',
       [employeeId, schoolId],
     );
     if (!emp) {
@@ -1515,11 +1516,12 @@ hrRouter.post(
         await query(
           `UPDATE app_users
               SET "Username" = $1, "NormalizedUsername" = $2, "Role" = $3,
-                  "PasswordHash" = COALESCE($4, "PasswordHash"),
-                  "MustChangePassword" = CASE WHEN $4 IS NOT NULL THEN $5 ELSE "MustChangePassword" END,
-                  "IsActive" = true, "UpdatedAtUtc" = $6
-            WHERE "Id" = $7 AND "SchoolId" = $8`,
-          [username, norm, dbRole, nextHash, mustChangePassword, now, emp.UserId, schoolId],
+                  "PhotoUrl" = COALESCE(NULLIF("PhotoUrl", ''), $4),
+                  "PasswordHash" = COALESCE($5, "PasswordHash"),
+                  "MustChangePassword" = CASE WHEN $5 IS NOT NULL THEN $6 ELSE "MustChangePassword" END,
+                  "IsActive" = true, "UpdatedAtUtc" = $7
+            WHERE "Id" = $8 AND "SchoolId" = $9`,
+          [username, norm, dbRole, emp.PhotoUrl, nextHash, mustChangePassword, now, emp.UserId, schoolId],
           client,
         );
         return emp.UserId;
@@ -1537,9 +1539,9 @@ hrRouter.post(
       const newUserId = crypto.randomUUID();
       await query(
         `INSERT INTO app_users (
-          "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "Phone",
+          "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "Phone", "PhotoUrl",
           "PasswordHash", "Role", "IsActive", "MustChangePassword", "CreatedByUserId", "CreatedAtUtc"
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10,$11,$12)`,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,$12,$13)`,
         [
           newUserId,
           schoolId,
@@ -1548,6 +1550,7 @@ hrRouter.post(
           emp.Email,
           emp.FullName,
           emp.Phone,
+          emp.PhotoUrl,
           nextHash,
           dbRole,
           mustChangePassword,
@@ -1646,6 +1649,96 @@ hrRouter.get(
   }),
 );
 
+interface LeaveJoinedRow {
+  Id: string;
+  RequesterUserId: string;
+  RequesterName: string;
+  RequesterFullName: string | null;
+  RequesterRole: string | null;
+  RequesterPhotoUrl: string | null;
+  Scope: string;
+  StudentId: string | null;
+  StudentFirstName: string | null;
+  StudentLastName: string | null;
+  StudentPhotoUrl: string | null;
+  StudentClassName: string | null;
+  StudentSectionName: string | null;
+  LeaveType: string;
+  FromDate: Date | string;
+  ToDate: Date | string;
+  Reason: string;
+  Status: string;
+  ReviewedByUserId: string | null;
+  ReviewedByName: string | null;
+  ReviewedByRole: string | null;
+  ReviewedByPhotoUrl: string | null;
+  ReviewRemarks: string | null;
+  ReviewedAtUtc: Date | null;
+  CreatedAtUtc: Date;
+}
+
+const LEAVE_JOINED_SELECT = `
+  SELECT l."Id", l."RequesterUserId", l."RequesterName",
+         ru."FullName" AS "RequesterFullName", ru."Role" AS "RequesterRole",
+         COALESCE(
+           NULLIF(ru."PhotoUrl", ''),
+           (SELECT e1."PhotoUrl" FROM employees e1 WHERE e1."UserId" = ru."Id" AND NULLIF(e1."PhotoUrl", '') IS NOT NULL LIMIT 1),
+           (SELECT s1."PhotoUrl" FROM students s1 WHERE s1."UserId" = ru."Id" AND NULLIF(s1."PhotoUrl", '') IS NOT NULL LIMIT 1),
+           (SELECT p1."PhotoUrl" FROM parents p1 WHERE p1."UserId" = ru."Id" AND NULLIF(p1."PhotoUrl", '') IS NOT NULL LIMIT 1)
+         ) AS "RequesterPhotoUrl",
+         l."Scope", l."StudentId",
+         st."FirstName" AS "StudentFirstName", st."LastName" AS "StudentLastName",
+         COALESCE(NULLIF(st."PhotoUrl", ''), stu."PhotoUrl") AS "StudentPhotoUrl",
+         c."Name" AS "StudentClassName", sec."Name" AS "StudentSectionName",
+         l."LeaveType", l."FromDate", l."ToDate", l."Reason", l."Status",
+         l."ReviewedByUserId",
+         rev."FullName" AS "ReviewedByName", rev."Role" AS "ReviewedByRole",
+         COALESCE(
+           NULLIF(rev."PhotoUrl", ''),
+           (SELECT e2."PhotoUrl" FROM employees e2 WHERE e2."UserId" = rev."Id" AND NULLIF(e2."PhotoUrl", '') IS NOT NULL LIMIT 1)
+         ) AS "ReviewedByPhotoUrl",
+         l."ReviewRemarks", l."ReviewedAtUtc", l."CreatedAtUtc"
+    FROM leave_requests l
+    LEFT JOIN app_users ru ON ru."Id" = l."RequesterUserId"
+    LEFT JOIN students st ON st."Id" = l."StudentId"
+    LEFT JOIN app_users stu ON stu."Id" = st."UserId"
+    LEFT JOIN class_rooms c ON c."Id" = st."ClassRoomId"
+    LEFT JOIN sections sec ON sec."Id" = st."SectionId"
+    LEFT JOIN app_users rev ON rev."Id" = l."ReviewedByUserId"
+`;
+
+function mapLeaveRow(l: LeaveJoinedRow) {
+  return {
+    id: l.Id,
+    requesterUserId: l.RequesterUserId,
+    requesterName: l.RequesterFullName || l.RequesterName,
+    requesterRole: l.RequesterRole ? toRoleKey(l.RequesterRole) : undefined,
+    requesterPhotoUrl: l.RequesterPhotoUrl ?? null,
+    scope: l.Scope,
+    studentId: l.StudentId ?? null,
+    studentName:
+      l.StudentFirstName && l.StudentLastName
+        ? `${l.StudentFirstName} ${l.StudentLastName}`
+        : null,
+    studentPhotoUrl: l.StudentPhotoUrl ?? null,
+    studentClass:
+      l.StudentClassName && l.StudentSectionName
+        ? `${l.StudentClassName} · ${l.StudentSectionName}`
+        : l.StudentClassName ?? null,
+    leaveType: l.LeaveType,
+    fromDate: toDateStr(l.FromDate),
+    toDate: toDateStr(l.ToDate),
+    reason: l.Reason,
+    status: l.Status,
+    reviewedByName: l.ReviewedByName ?? null,
+    reviewedByRole: l.ReviewedByRole ? toRoleKey(l.ReviewedByRole) : null,
+    reviewedByPhotoUrl: l.ReviewedByPhotoUrl ?? null,
+    reviewRemarks: l.ReviewRemarks ?? null,
+    reviewedAt: l.ReviewedAtUtc ? new Date(l.ReviewedAtUtc).toISOString() : null,
+    createdAt: new Date(l.CreatedAtUtc).toISOString(),
+  };
+}
+
 hrRouter.get(
   '/leaves',
   asyncHandler(async (req: AuthenticatedRequest, res) => {
@@ -1653,52 +1746,67 @@ hrRouter.get(
     const actor = req.currentUser!;
     const scope = String(req.query.scope ?? '').trim();
     const status = String(req.query.status ?? '').trim();
+    const studentIdFilter = String(req.query.studentId ?? '').trim();
 
-    const conditions: string[] = [`"SchoolId" = $1`];
+    const conditions: string[] = [`l."SchoolId" = $1`];
     const params: unknown[] = [schoolId];
 
-    if (actor.role === 'student' || actor.role === 'parent') {
+    if (actor.role === 'student') {
+      const ownStu = await queryOne<{ Id: string }>(
+        'SELECT "Id" FROM students WHERE "SchoolId" = $1 AND "UserId" = $2 LIMIT 1',
+        [schoolId, actor.userId],
+      );
       params.push(actor.userId);
-      conditions.push(`"RequesterUserId" = $${params.length}`);
+      const uParam = `$${params.length}`;
+      if (ownStu) {
+        params.push(ownStu.Id);
+        conditions.push(`(l."RequesterUserId" = ${uParam} OR l."StudentId" = $${params.length})`);
+      } else {
+        conditions.push(`l."RequesterUserId" = ${uParam}`);
+      }
+    } else if (actor.role === 'parent') {
+      const childRows = await query<{ StudentId: string }>(
+        `SELECT sp."StudentId"
+           FROM student_parents sp
+           JOIN parents p ON p."Id" = sp."ParentId"
+          WHERE p."SchoolId" = $1 AND p."UserId" = $2`,
+        [schoolId, actor.userId],
+      );
+      const childIds = childRows.map((c) => c.StudentId);
+      params.push(actor.userId);
+      const uParam = `$${params.length}`;
+      if (childIds.length > 0) {
+        params.push(childIds);
+        conditions.push(`(l."RequesterUserId" = ${uParam} OR l."StudentId" = ANY($${params.length}::uuid[]))`);
+      } else {
+        conditions.push(`l."RequesterUserId" = ${uParam}`);
+      }
+    } else if (actor.role === 'teacher') {
+      params.push(actor.userId);
+      conditions.push(`(l."Scope" = 'Student' OR l."RequesterUserId" = $${params.length})`);
     }
-    if (scope) {
+
+    if (scope && ['Student', 'Staff'].includes(scope)) {
       params.push(scope);
-      conditions.push(`"Scope" = $${params.length}`);
+      conditions.push(`l."Scope" = $${params.length}`);
     }
     if (status && ['Pending', 'Approved', 'Rejected', 'Cancelled'].includes(status)) {
       params.push(status);
-      conditions.push(`"Status" = $${params.length}`);
+      conditions.push(`l."Status" = $${params.length}`);
+    }
+    if (studentIdFilter && /^[0-9a-f-]{36}$/i.test(studentIdFilter)) {
+      params.push(studentIdFilter);
+      conditions.push(`l."StudentId" = $${params.length}`);
     }
 
-    const rows = await query<{
-      Id: string;
-      RequesterName: string;
-      Scope: string;
-      LeaveType: string;
-      FromDate: Date | string;
-      ToDate: Date | string;
-      Reason: string;
-      Status: string;
-    }>(
-      `SELECT "Id", "RequesterName", "Scope", "LeaveType", "FromDate", "ToDate", "Reason", "Status"
-         FROM leave_requests
+    const rows = await query<LeaveJoinedRow>(
+      `${LEAVE_JOINED_SELECT}
         WHERE ${conditions.join(' AND ')}
-        ORDER BY "CreatedAtUtc" DESC`,
+        ORDER BY l."CreatedAtUtc" DESC`,
       params,
     );
 
-    res.json(
-      rows.map((l) => ({
-        id: l.Id,
-        requesterName: l.RequesterName,
-        scope: l.Scope,
-        leaveType: l.LeaveType,
-        fromDate: toDateStr(l.FromDate),
-        toDate: toDateStr(l.ToDate),
-        reason: l.Reason,
-        status: l.Status,
-      })),
-    );
+    res.json(rows.map(mapLeaveRow));
   }),
 );
 
@@ -1712,11 +1820,45 @@ hrRouter.post(
     const fromDate = String(req.body?.fromDate ?? '').trim();
     const toDate = String(req.body?.toDate ?? '').trim();
     const reason = String(req.body?.reason ?? '').trim();
-    const studentId =
-      req.body?.studentId && /^[0-9a-f-]{36}$/i.test(String(req.body.studentId))
-        ? String(req.body.studentId)
-        : null;
+
+    if (!leaveType || !fromDate || !toDate || !reason) {
+      throw new HttpError(400, 'Leave type, dates, and reason are required.', 'VALIDATION_ERROR');
+    }
+
+    let studentId: string | null = null;
+    if (actor.role === 'student') {
+      const ownStu = await queryOne<{ Id: string }>(
+        'SELECT "Id" FROM students WHERE "SchoolId" = $1 AND "UserId" = $2 LIMIT 1',
+        [schoolId, actor.userId],
+      );
+      studentId = ownStu?.Id ?? null;
+    } else if (actor.role === 'parent') {
+      const requestedId = String(req.body?.studentId ?? '').trim();
+      if (requestedId && /^[0-9a-f-]{36}$/i.test(requestedId)) {
+        const link = await queryOne<{ StudentId: string }>(
+          `SELECT sp."StudentId"
+             FROM student_parents sp
+             JOIN parents p ON p."Id" = sp."ParentId"
+            WHERE p."SchoolId" = $1 AND p."UserId" = $2 AND sp."StudentId" = $3
+            LIMIT 1`,
+          [schoolId, actor.userId, requestedId],
+        );
+        if (!link) {
+          throw new HttpError(403, 'You can only apply leave for your linked child.', 'FORBIDDEN');
+        }
+        studentId = link.StudentId;
+      }
+    } else if (req.body?.studentId && /^[0-9a-f-]{36}$/i.test(String(req.body.studentId))) {
+      studentId = String(req.body.studentId);
+    }
+
     const id = crypto.randomUUID();
+    const now = new Date();
+    const userRow = await queryOne<{ FullName: string }>(
+      'SELECT "FullName" FROM app_users WHERE "Id" = $1 LIMIT 1',
+      [actor.userId],
+    );
+    const requesterDisplay = userRow?.FullName || actor.username;
 
     await query(
       `INSERT INTO leave_requests (
@@ -1727,27 +1869,39 @@ hrRouter.post(
         id,
         schoolId,
         actor.userId,
-        actor.username,
+        requesterDisplay,
         scope,
         studentId,
         leaveType,
         fromDate,
         toDate,
         reason,
-        new Date(),
+        now,
       ],
     );
 
-    res.json({
-      id,
-      requesterName: actor.username,
-      scope,
-      leaveType,
-      fromDate,
-      toDate,
-      reason,
-      status: 'Pending',
-    });
+    const created = await queryOne<LeaveJoinedRow>(
+      `${LEAVE_JOINED_SELECT} WHERE l."Id" = $1 LIMIT 1`,
+      [id],
+    );
+
+    res.json(
+      created
+        ? mapLeaveRow(created)
+        : {
+            id,
+            requesterName: requesterDisplay,
+            requesterRole: actor.role,
+            scope,
+            studentId,
+            leaveType,
+            fromDate,
+            toDate,
+            reason,
+            status: 'Pending',
+            createdAt: now.toISOString(),
+          },
+    );
   }),
 );
 
@@ -1756,6 +1910,7 @@ hrRouter.patch(
   requireRoles('admin', 'hr', 'teacher'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
+    const actor = req.currentUser!;
     const leaveId = assertUuid(req.params.leaveId, 'leaveId');
     const decision = String(req.body?.decision ?? '').trim();
     if (!['Approved', 'Rejected'].includes(decision)) {
@@ -1763,17 +1918,36 @@ hrRouter.patch(
     }
     const remarks = req.body?.remarks ? String(req.body.remarks).trim() : null;
 
-    const updated = await query<{ Id: string }>(
-      `UPDATE leave_requests
-          SET "Status" = $1, "ReviewedByUserId" = $2, "ReviewRemarks" = $3, "UpdatedAtUtc" = $4
-        WHERE "Id" = $5 AND "SchoolId" = $6
-        RETURNING "Id"`,
-      [decision, req.currentUser!.userId, remarks, new Date(), leaveId, schoolId],
+    const existing = await queryOne<{ Id: string; Scope: string }>(
+      'SELECT "Id", "Scope" FROM leave_requests WHERE "Id" = $1 AND "SchoolId" = $2 LIMIT 1',
+      [leaveId, schoolId],
     );
-    if (updated.length === 0) {
+    if (!existing) {
       throw new HttpError(404, 'Leave request not found.', 'NOT_FOUND');
     }
-    res.status(204).send();
+    if (actor.role === 'teacher' && existing.Scope !== 'Student') {
+      throw new HttpError(
+        403,
+        'Teachers can only approve or reject student leave requests.',
+        'FORBIDDEN',
+      );
+    }
+
+    const now = new Date();
+    await query(
+      `UPDATE leave_requests
+          SET "Status" = $1, "ReviewedByUserId" = $2, "ReviewRemarks" = $3,
+              "ReviewedAtUtc" = $4, "UpdatedAtUtc" = $4
+        WHERE "Id" = $5 AND "SchoolId" = $6`,
+      [decision, actor.userId, remarks, now, leaveId, schoolId],
+    );
+
+    const updated = await queryOne<LeaveJoinedRow>(
+      `${LEAVE_JOINED_SELECT} WHERE l."Id" = $1 LIMIT 1`,
+      [leaveId],
+    );
+
+    res.json(updated ? mapLeaveRow(updated) : { id: leaveId, status: decision, reviewRemarks: remarks });
   }),
 );
 

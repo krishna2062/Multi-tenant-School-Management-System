@@ -6,7 +6,9 @@ import { z } from 'zod';
 import {
   BookOpen,
   CalendarClock,
+  CalendarOff,
   ClipboardCheck,
+  Eye,
   FileSpreadsheet,
   NotebookPen,
   Pencil,
@@ -21,9 +23,11 @@ import { AnalyticsChartCard } from '../../components/dashboard/AnalyticsChartCar
 import { DataTable, type DataColumn } from '../../components/tables/DataTable';
 import { FormModal } from '../../components/common/FormModal';
 import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
-import { EmptyState } from '../../components/common/StateViews';
+import { EmptyState, ErrorState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
 import { Avatar } from '../../components/common/Avatar';
+import { LeaveMessageCard } from '../../components/common/LeaveMessageCard';
+import { StudentProfileModal } from '../../components/common/StudentProfileModal';
 import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
 import { PrintableResultModal } from '../../components/print/PrintableResultModal';
 import { MarksEntryPanel } from '../shared/MarksEntryPanel';
@@ -250,6 +254,7 @@ export function TeacherStudentsPage() {
   const [rows, setRows] = useState<StudentDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
 
   const loadStudents = useCallback(async () => {
     setLoading(true);
@@ -274,24 +279,42 @@ export function TeacherStudentsPage() {
       key: 'name',
       header: 'Student Name',
       render: (s) => (
-        <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => setProfileStudentId(s.id)}
+          className="flex items-center gap-2.5 text-left group"
+        >
           <Avatar src={s.photoUrl} name={`${s.firstName} ${s.lastName}`} size="sm" />
-          <span className="font-medium text-slate-900">
+          <span className="font-medium text-[#0a3b54] group-hover:underline">
             {s.firstName} {s.lastName}
           </span>
-        </div>
+        </button>
       ),
     },
     { key: 'class', header: 'Class', render: (s) => `${s.className} · ${s.sectionName}` },
     { key: 'roll', header: 'Roll No', align: 'right', render: (s) => s.rollNo },
     { key: 'status', header: 'Status', render: (s) => s.status },
+    {
+      key: 'profile',
+      header: 'Details',
+      render: (s) => (
+        <button
+          type="button"
+          onClick={() => setProfileStudentId(s.id)}
+          className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+        >
+          <Eye className="h-3 w-3" />
+          View Profile
+        </button>
+      ),
+    },
   ];
 
   return (
     <DashboardLayout
       expectedRole="teacher"
       title="My Students"
-      subtitle="Students enrolled in your school classes"
+      subtitle="Click any student to inspect complete profile, attendance, results & leave messages"
     >
       <DataTable
         columns={cols}
@@ -302,6 +325,11 @@ export function TeacherStudentsPage() {
         onRetry={() => void loadStudents()}
         emptyTitle="No students loaded"
         emptyDescription="Enrolled students in your classes will appear here."
+      />
+      <StudentProfileModal
+        studentId={profileStudentId}
+        open={Boolean(profileStudentId)}
+        onClose={() => setProfileStudentId(null)}
       />
     </DashboardLayout>
   );
@@ -979,6 +1007,8 @@ export function TeacherLeavesPage() {
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<'Student' | 'Staff'>('Student');
+  const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
 
   const form = useForm<z.infer<typeof leaveSchema>>({
     resolver: zodResolver(leaveSchema),
@@ -1006,7 +1036,8 @@ export function TeacherLeavesPage() {
       await hrService.submitLeaveRequest(values);
       setModalOpen(false);
       form.reset({ leaveType: 'Casual Leave' });
-      pushToast({ variant: 'success', title: 'Leave Request Submitted' });
+      setActiveTab('Staff');
+      pushToast({ variant: 'success', title: 'Leave Request Sent' });
       void loadLeaves();
     } catch (err) {
       pushToast({
@@ -1017,19 +1048,38 @@ export function TeacherLeavesPage() {
     }
   };
 
-  const cols: DataColumn<LeaveRequestDto>[] = [
-    { key: 'req', header: 'Requester', render: (l) => `${l.requesterName} (${l.scope})` },
-    { key: 'type', header: 'Leave Type', render: (l) => l.leaveType },
-    { key: 'dates', header: 'Duration', render: (l) => `${formatDateShort(l.fromDate)} – ${formatDateShort(l.toDate)}` },
-    { key: 'reason', header: 'Reason', render: (l) => l.reason },
-    { key: 'status', header: 'Status', render: (l) => l.status },
-  ];
+  const handleReview = async (
+    leave: LeaveRequestDto,
+    decision: 'Approved' | 'Rejected',
+    remarks: string,
+  ) => {
+    try {
+      await hrService.reviewLeaveRequest(leave.id, decision, remarks || undefined);
+      pushToast({
+        variant: 'success',
+        title: `Student Leave ${decision}`,
+        description: 'Your approval reply is now visible to the student and parent.',
+      });
+      void loadLeaves();
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Action Failed',
+        description: (err as { message?: string })?.message,
+      });
+    }
+  };
+
+  const studentLeaves = rows.filter((r) => r.scope === 'Student');
+  const staffLeaves = rows.filter((r) => r.scope === 'Staff');
+  const visibleLeaves = activeTab === 'Student' ? studentLeaves : staffLeaves;
+  const pendingStudentCount = studentLeaves.filter((r) => r.status === 'Pending').length;
 
   return (
     <DashboardLayout
       expectedRole="teacher"
-      title="Leave Requests"
-      subtitle="Submit personal leave requests and review leave applications"
+      title="Leave Messages & Approvals"
+      subtitle="Read student leave messages, approve or reject with a reply, and submit your own leave"
       actions={
         <button
           type="button"
@@ -1041,16 +1091,61 @@ export function TeacherLeavesPage() {
         </button>
       }
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        error={apiError}
-        onRetry={() => void loadLeaves()}
-        emptyTitle="No leave requests"
-        emptyDescription="Your submitted leave requests will appear here."
-      />
+      <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-3">
+        <button
+          type="button"
+          onClick={() => setActiveTab('Student')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+            activeTab === 'Student'
+              ? 'bg-[#0a3b54] text-white'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+          }`}
+        >
+          Student Leaves ({studentLeaves.length})
+          {pendingStudentCount > 0 ? ` · ${pendingStudentCount} pending` : ''}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('Staff')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+            activeTab === 'Staff'
+              ? 'bg-[#0a3b54] text-white'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+          }`}
+        >
+          My Leave Messages ({staffLeaves.length})
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="rounded-xl border border-slate-200 bg-white py-12 text-center text-sm text-slate-500">
+          Loading leave messages...
+        </div>
+      ) : apiError ? (
+        <ErrorState message={apiError} onRetry={() => void loadLeaves()} />
+      ) : visibleLeaves.length === 0 ? (
+        <EmptyState
+          icon={<CalendarOff className="h-5 w-5" />}
+          title={activeTab === 'Student' ? 'No student leave messages' : 'No personal leave requests'}
+          description={
+            activeTab === 'Student'
+              ? 'Leave messages sent by students or parents will appear here for your approval.'
+              : 'Your submitted leave requests and Admin/HR replies will appear here.'
+          }
+        />
+      ) : (
+        <div className="space-y-3">
+          {visibleLeaves.map((leave) => (
+            <LeaveMessageCard
+              key={leave.id}
+              leave={leave}
+              canReview={activeTab === 'Student'}
+              onReview={handleReview}
+              onStudentClick={(id) => setProfileStudentId(id)}
+            />
+          ))}
+        </div>
+      )}
 
       <FormModal isOpen={modalOpen} onClose={() => setModalOpen(false)} title="Submit Leave Application">
         <form onSubmit={form.handleSubmit(onSubmitLeave)} className="space-y-4">
@@ -1059,17 +1154,24 @@ export function TeacherLeavesPage() {
             <DatePickerField id="tl-from" label="From Date" required registration={form.register('fromDate')} error={form.formState.errors.fromDate} />
             <DatePickerField id="tl-to" label="To Date" required registration={form.register('toDate')} error={form.formState.errors.toDate} />
           </div>
-          <TextareaField id="tl-reason" label="Reason" rows={3} required registration={form.register('reason')} error={form.formState.errors.reason} />
+          <TextareaField id="tl-reason" label="Leave Message / Reason" rows={4} required registration={form.register('reason')} error={form.formState.errors.reason} />
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
               Cancel
             </button>
             <button type="submit" disabled={form.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
-              Submit Request
+              Send Leave Message
             </button>
           </div>
         </form>
       </FormModal>
+
+      <StudentProfileModal
+        studentId={profileStudentId}
+        open={Boolean(profileStudentId)}
+        onClose={() => setProfileStudentId(null)}
+        onLeaveUpdated={() => void loadLeaves()}
+      />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>
   );

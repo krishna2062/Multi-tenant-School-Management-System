@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Bell, BookOpen, ClipboardCheck, Plus, Printer, Users, Wallet } from 'lucide-react';
+import { Bell, BookOpen, CalendarOff, ClipboardCheck, Eye, Plus, Printer, Users, Wallet } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { StatCard } from '../../components/dashboard/StatCard';
 import { DataTable, type DataColumn } from '../../components/tables/DataTable';
@@ -10,6 +10,8 @@ import { FormModal } from '../../components/common/FormModal';
 import { EmptyState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
 import { Avatar } from '../../components/common/Avatar';
+import { LeaveMessageCard } from '../../components/common/LeaveMessageCard';
+import { StudentProfileModal } from '../../components/common/StudentProfileModal';
 import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
 import { PrintableResultModal } from '../../components/print/PrintableResultModal';
 import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
@@ -48,6 +50,7 @@ export function ParentDashboardPage() {
   const [children, setChildren] = useState<LinkedChildSummaryDto[]>([]);
   const [selectedChildId, setSelectedChildId] = useState<string>('');
   const [noticeCount, setNoticeCount] = useState<number | null>(null);
+  const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
 
   useEffect(() => {
     void studentsService
@@ -126,10 +129,17 @@ export function ParentDashboardPage() {
           <h3 className="text-sm font-semibold text-slate-900 mb-3">Linked Children Summary</h3>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {children.map((child) => (
-              <div key={child.studentId} className="flex items-start gap-3 rounded-lg border border-slate-200 p-4">
+              <button
+                type="button"
+                key={child.studentId}
+                onClick={() => setProfileStudentId(child.studentId)}
+                className="flex items-start gap-3 rounded-lg border border-slate-200 p-4 text-left transition-colors hover:border-[#0a3b54]/40 hover:bg-slate-50"
+              >
                 <Avatar src={child.photoUrl} name={child.fullName} size="lg" />
                 <div className="min-w-0 space-y-1">
-                  <p className="truncate text-sm font-semibold text-slate-900">{child.fullName}</p>
+                  <p className="truncate text-sm font-semibold text-[#0a3b54] hover:underline">
+                    {child.fullName}
+                  </p>
                   <p className="text-xs text-slate-500">
                     {child.className} · {child.sectionName} (Roll {child.rollNo})
                   </p>
@@ -140,11 +150,16 @@ export function ParentDashboardPage() {
                     </span>
                   </p>
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         </div>
       )}
+      <StudentProfileModal
+        studentId={profileStudentId}
+        open={Boolean(profileStudentId)}
+        onClose={() => setProfileStudentId(null)}
+      />
     </DashboardLayout>
   );
 }
@@ -153,6 +168,7 @@ export function ParentChildrenPage() {
   const [rows, setRows] = useState<LinkedChildSummaryDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
 
   const loadChildren = useCallback(async () => {
     setLoading(true);
@@ -176,21 +192,39 @@ export function ParentChildrenPage() {
       key: 'name',
       header: 'Student Name',
       render: (c) => (
-        <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => setProfileStudentId(c.studentId)}
+          className="flex items-center gap-2.5 text-left group"
+        >
           <Avatar src={c.photoUrl} name={c.fullName} size="sm" />
-          <span className="font-medium text-slate-900">{c.fullName}</span>
-        </div>
+          <span className="font-medium text-[#0a3b54] group-hover:underline">{c.fullName}</span>
+        </button>
       ),
     },
     { key: 'class', header: 'Class / Section', render: (c) => `${c.className} · ${c.sectionName}` },
     { key: 'roll', header: 'Roll No', align: 'right', render: (c) => c.rollNo },
     { key: 'att', header: 'Attendance', align: 'right', render: (c) => formatPercent(c.attendanceRate) },
+    {
+      key: 'profile',
+      header: 'Profile',
+      render: (c) => (
+        <button
+          type="button"
+          onClick={() => setProfileStudentId(c.studentId)}
+          className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+        >
+          <Eye className="h-3 w-3" />
+          View Details
+        </button>
+      ),
+    },
   ];
   return (
     <DashboardLayout
       expectedRole="parent"
       title="Linked Children"
-      subtitle="Verified students associated with your guardian account"
+      subtitle="Click any child to view complete profile, attendance, results, fees & leave messages"
     >
       <DataTable
         columns={cols}
@@ -201,6 +235,11 @@ export function ParentChildrenPage() {
         onRetry={() => void loadChildren()}
         emptyTitle="No linked children found"
         emptyDescription="Contact School Administration to verify and link your child's admission record."
+      />
+      <StudentProfileModal
+        studentId={profileStudentId}
+        open={Boolean(profileStudentId)}
+        onClose={() => setProfileStudentId(null)}
       />
     </DashboardLayout>
   );
@@ -531,6 +570,7 @@ export function ParentLeavesPage() {
   const [children, setChildren] = useState<LinkedChildSummaryDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
+  const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
 
   const form = useForm<z.infer<typeof parentLeaveSchema>>({
     resolver: zodResolver(parentLeaveSchema),
@@ -562,7 +602,11 @@ export function ParentLeavesPage() {
       await hrService.submitLeaveRequest(values);
       setModalOpen(false);
       form.reset({ leaveType: 'Sick Leave' });
-      pushToast({ variant: 'success', title: 'Leave Request Submitted' });
+      pushToast({
+        variant: 'success',
+        title: 'Leave Message Sent',
+        description: 'Your child’s teacher and school admin can now review and reply.',
+      });
       void loadData();
     } catch (err) {
       pushToast({
@@ -573,17 +617,11 @@ export function ParentLeavesPage() {
     }
   };
 
-  const cols: DataColumn<LeaveRequestDto>[] = [
-    { key: 'child', header: 'Requester', render: (l) => l.requesterName },
-    { key: 'type', header: 'Type', render: (l) => l.leaveType },
-    { key: 'dates', header: 'Dates', render: (l) => `${formatDateShort(l.fromDate)} – ${formatDateShort(l.toDate)}` },
-    { key: 'status', header: 'Status', render: (l) => l.status },
-  ];
   return (
     <DashboardLayout
       expectedRole="parent"
-      title="Student Leave Requests"
-      subtitle="Submit and monitor leave requests for your linked children"
+      title="Student Leave Messages"
+      subtitle="View leave messages and teacher/admin approval replies for your linked children"
       actions={
         children.length > 0 ? (
           <button
@@ -595,18 +633,37 @@ export function ParentLeavesPage() {
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
           >
             <Plus className="h-4 w-4" />
-            Submit Child Leave
+            Send Child Leave
           </button>
         ) : null
       }
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        emptyTitle="No leave requests"
-        emptyDescription="Leave requests submitted for your linked children will appear here."
+      {loading ? (
+        <div className="rounded-xl border border-slate-200 bg-white py-12 text-center text-sm text-slate-500">
+          Loading leave messages...
+        </div>
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={<CalendarOff className="h-5 w-5" />}
+          title="No leave messages"
+          description="Leave messages submitted by you or your child and approval replies will appear here."
+        />
+      ) : (
+        <div className="space-y-3">
+          {rows.map((leave) => (
+            <LeaveMessageCard
+              key={leave.id}
+              leave={leave}
+              onStudentClick={(id) => setProfileStudentId(id)}
+            />
+          ))}
+        </div>
+      )}
+
+      <StudentProfileModal
+        studentId={profileStudentId}
+        open={Boolean(profileStudentId)}
+        onClose={() => setProfileStudentId(null)}
       />
 
       <FormModal isOpen={modalOpen} onClose={() => setModalOpen(false)} title="Submit Child Leave Application">

@@ -121,6 +121,7 @@ export async function bootstrapDatabase(): Promise<void> {
     `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS "FullMarks" numeric(6,2) NOT NULL DEFAULT 100`,
     `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS "PassMarks" numeric(6,2) NOT NULL DEFAULT 40`,
     `ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "IsPublished" boolean NOT NULL DEFAULT false`,
+    `ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS "ReviewedAtUtc" timestamptz NULL`,
     `CREATE TABLE IF NOT EXISTS class_subjects (
       "Id" uuid PRIMARY KEY,
       "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
@@ -134,6 +135,7 @@ export async function bootstrapDatabase(): Promise<void> {
     )`,
     `CREATE INDEX IF NOT EXISTS "IX_class_subjects_SchoolId_ClassRoomId" ON class_subjects("SchoolId", "ClassRoomId")`,
     `CREATE INDEX IF NOT EXISTS "IX_exam_subjects_Exam_Class_Subject" ON exam_subjects("ExaminationId", "ClassRoomId", "SubjectId")`,
+    `CREATE INDEX IF NOT EXISTS "IX_leave_requests_SchoolId_StudentId" ON leave_requests("SchoolId", "StudentId")`,
   ];
 
   for (const stmt of schemaStatements) {

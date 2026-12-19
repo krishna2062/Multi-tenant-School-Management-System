@@ -90,7 +90,11 @@ export const hrService = {
     return res.data;
   },
 
-  async listLeaveRequests(params?: { scope?: string; status?: string }): Promise<LeaveRequestDto[]> {
+  async listLeaveRequests(params?: {
+    scope?: string;
+    status?: string;
+    studentId?: string;
+  }): Promise<LeaveRequestDto[]> {
     const res = await axiosClient.get<LeaveRequestDto[]>('/hr/leaves', { params });
     return res.data;
   },
@@ -110,7 +114,11 @@ export const hrService = {
     leaveId: string,
     decision: 'Approved' | 'Rejected',
     remarks?: string,
-  ): Promise<void> {
-    await axiosClient.patch(`/hr/leaves/${leaveId}/review`, { decision, remarks });
+  ): Promise<LeaveRequestDto> {
+    const res = await axiosClient.patch<LeaveRequestDto>(`/hr/leaves/${leaveId}/review`, {
+      decision,
+      remarks,
+    });
+    return res.data;
   },
 };

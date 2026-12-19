@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 
 interface AvatarProps {
   src?: string | null;
@@ -33,12 +33,22 @@ export const Avatar: React.FC<AvatarProps> = ({
   shape = 'circle',
   className = '',
 }) => {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const cleanSrc = typeof src === 'string' && src.trim() ? src.trim() : null;
+
+  useEffect(() => {
+    if (cleanSrc !== failedSrc) {
+      setFailedSrc(null);
+    }
+  }, [cleanSrc, failedSrc]);
+
   const shapeClass = shape === 'circle' ? 'rounded-full' : 'rounded-xl';
-  if (src) {
+  if (cleanSrc && cleanSrc !== failedSrc) {
     return (
       <img
-        src={src}
+        src={cleanSrc}
         alt={name}
+        onError={() => setFailedSrc(cleanSrc)}
         className={`shrink-0 border border-slate-200 bg-white object-cover ${SIZE_CLASSES[size]} ${shapeClass} ${className}`}
       />
     );

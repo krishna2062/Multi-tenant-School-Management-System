@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   Award,
   BookOpen,
+  CalendarOff,
   ClipboardCheck,
   NotebookPen,
   Plus,
@@ -16,8 +17,9 @@ import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { StatCard } from '../../components/dashboard/StatCard';
 import { DataTable, type DataColumn } from '../../components/tables/DataTable';
 import { FormModal } from '../../components/common/FormModal';
-import { EmptyState } from '../../components/common/StateViews';
+import { EmptyState, ErrorState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
+import { LeaveMessageCard } from '../../components/common/LeaveMessageCard';
 import { WeeklyTimetableTable } from '../../components/common/WeeklyTimetableTable';
 import { PrintableResultModal } from '../../components/print/PrintableResultModal';
 import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
@@ -616,7 +618,11 @@ export function StudentLeavesPage() {
       await hrService.submitLeaveRequest(values);
       setModalOpen(false);
       form.reset({ leaveType: 'Sick Leave' });
-      pushToast({ variant: 'success', title: 'Leave Request Submitted' });
+      pushToast({
+        variant: 'success',
+        title: 'Leave Message Sent',
+        description: 'Your class teacher and school admin can now review and reply.',
+      });
       void loadLeaves();
     } catch (err) {
       pushToast({
@@ -627,17 +633,11 @@ export function StudentLeavesPage() {
     }
   };
 
-  const cols: DataColumn<LeaveRequestDto>[] = [
-    { key: 'type', header: 'Type', render: (l) => l.leaveType },
-    { key: 'dates', header: 'Dates', render: (l) => `${formatDateShort(l.fromDate)} – ${formatDateShort(l.toDate)}` },
-    { key: 'reason', header: 'Reason', render: (l) => l.reason },
-    { key: 'status', header: 'Status', render: (l) => l.status },
-  ];
   return (
     <DashboardLayout
       expectedRole="student"
-      title="My Leave Requests"
-      subtitle="Track absence applications submitted to your class teacher"
+      title="My Leave Messages"
+      subtitle="Send leave messages and see approvals or replies from your Teacher or School Admin"
       actions={
         <button
           type="button"
@@ -645,35 +645,44 @@ export function StudentLeavesPage() {
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]"
         >
           <Plus className="h-4 w-4" />
-          Apply for Leave
+          Write Leave Message
         </button>
       }
     >
-      <DataTable
-        columns={cols}
-        rows={rows}
-        rowKey={(r) => r.id}
-        isLoading={loading}
-        error={apiError}
-        onRetry={() => void loadLeaves()}
-        emptyTitle="No leave requests submitted"
-        emptyDescription="Your submitted leave requests will appear here."
-      />
+      {loading ? (
+        <div className="rounded-xl border border-slate-200 bg-white py-12 text-center text-sm text-slate-500">
+          Loading your leave messages...
+        </div>
+      ) : apiError ? (
+        <ErrorState message={apiError} onRetry={() => void loadLeaves()} />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={<CalendarOff className="h-5 w-5" />}
+          title="No leave messages sent"
+          description="Write a leave message to notify your class teacher and school admin."
+        />
+      ) : (
+        <div className="space-y-3">
+          {rows.map((leave) => (
+            <LeaveMessageCard key={leave.id} leave={leave} />
+          ))}
+        </div>
+      )}
 
-      <FormModal isOpen={modalOpen} onClose={() => setModalOpen(false)} title="Submit Leave Request">
+      <FormModal isOpen={modalOpen} onClose={() => setModalOpen(false)} title="Send Leave Message">
         <form onSubmit={form.handleSubmit(onSubmitLeave)} className="space-y-4">
           <FormField id="sl-type" label="Leave Type" required registration={form.register('leaveType')} error={form.formState.errors.leaveType} />
           <div className="grid gap-4 sm:grid-cols-2">
             <DatePickerField id="sl-from" label="From Date" required registration={form.register('fromDate')} error={form.formState.errors.fromDate} />
             <DatePickerField id="sl-to" label="To Date" required registration={form.register('toDate')} error={form.formState.errors.toDate} />
           </div>
-          <TextareaField id="sl-reason" label="Reason" rows={3} required registration={form.register('reason')} error={form.formState.errors.reason} />
+          <TextareaField id="sl-reason" label="Leave Message" rows={4} required placeholder="Write your reason clearly for your teacher and admin..." registration={form.register('reason')} error={form.formState.errors.reason} />
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
               Cancel
             </button>
             <button type="submit" disabled={form.formState.isSubmitting} className="rounded-lg bg-[#3b82f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2563eb]">
-              Submit Request
+              Send Message
             </button>
           </div>
         </form>

@@ -231,6 +231,7 @@ export const ROLE_NAVIGATION: Record<RoleCode, NavGroup[]> = {
       groupLabel: 'Finance & Communication',
       items: [
         { id: 'admin-finance', label: 'Fees & Accounts', path: '/admin/finance', icon: 'Wallet' },
+        { id: 'admin-leaves', label: 'Leave Messages', path: '/admin/leaves', icon: 'CalendarOff' },
         { id: 'admin-notices', label: 'Notices & Events', path: '/admin/notices', icon: 'Bell' },
         { id: 'admin-reports', label: 'Reports', path: '/admin/reports', icon: 'BarChart3' },
       ],

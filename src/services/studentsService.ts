@@ -1,6 +1,11 @@
 import { axiosClient } from '../lib/axiosClient';
 import type { PaginatedResponse } from '../types/common';
-import type { LinkedChildSummaryDto, ParentDto, StudentDto } from '../types/domain';
+import type {
+  LinkedChildSummaryDto,
+  ParentDto,
+  StudentDto,
+  StudentProfileDetailDto,
+} from '../types/domain';
 
 export const studentsService = {
   async listStudents(params: {
@@ -93,6 +98,11 @@ export const studentsService = {
       `/students/${studentId}/portal-login`,
       payload,
     );
+    return res.data;
+  },
+
+  async getStudentProfile(studentId: string): Promise<StudentProfileDetailDto> {
+    const res = await axiosClient.get<StudentProfileDetailDto>(`/students/${studentId}/profile`);
     return res.data;
   },
 

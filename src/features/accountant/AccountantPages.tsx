@@ -35,6 +35,7 @@ import { FormModal } from '../../components/common/FormModal';
 import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
 import { EmptyState } from '../../components/common/StateViews';
 import { ToastContainer } from '../../components/common/ToastContainer';
+import { StudentProfileModal } from '../../components/common/StudentProfileModal';
 import { PrintableBillModal, type PrintableBillData } from '../../components/print/PrintableBillModal';
 import { DatePickerField, FormField, SelectField } from '../../components/forms/FormFields';
 import { useDebounce } from '../../hooks/useDebounce';
@@ -555,6 +556,7 @@ export function AccountantStudentFeesPage() {
   const [deleteTarget, setDeleteTarget] = useState<StudentFeeInvoiceDto | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [printBill, setPrintBill] = useState<PrintableBillData | null>(null);
+  const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
 
   const createForm = useForm<z.infer<typeof createInvoiceSchema>>({
     resolver: zodResolver(createInvoiceSchema),
@@ -726,7 +728,19 @@ export function AccountantStudentFeesPage() {
 
   const cols: DataColumn<StudentFeeInvoiceDto>[] = [
     { key: 'inv', header: 'Invoice No', render: (i) => <span className="font-mono text-xs">{i.invoiceNo}</span> },
-    { key: 'student', header: 'Student', render: (i) => `${i.studentName} (${i.admissionNo})` },
+    {
+      key: 'student',
+      header: 'Student',
+      render: (i) => (
+        <button
+          type="button"
+          onClick={() => setProfileStudentId(i.studentId)}
+          className="text-left font-medium text-[#0a3b54] hover:underline"
+        >
+          {i.studentName} <span className="font-mono text-xs text-slate-500">({i.admissionNo})</span>
+        </button>
+      ),
+    },
     { key: 'title', header: 'Title', render: (i) => i.title },
     { key: 'net', header: 'Net Amount', align: 'right', render: (i) => formatCurrency(i.netAmount, schoolSettings.currencyCode) },
     { key: 'paid', header: 'Paid', align: 'right', render: (i) => formatCurrency(i.paidAmount, schoolSettings.currencyCode) },
@@ -961,6 +975,11 @@ export function AccountantStudentFeesPage() {
         onClose={() => setPrintBill(null)}
         bill={printBill}
         school={schoolSettings}
+      />
+      <StudentProfileModal
+        studentId={profileStudentId}
+        open={Boolean(profileStudentId)}
+        onClose={() => setProfileStudentId(null)}
       />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </DashboardLayout>

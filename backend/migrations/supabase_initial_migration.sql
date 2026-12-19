@@ -402,6 +402,7 @@ CREATE TABLE IF NOT EXISTS leave_requests (
     "Status" varchar(24) NOT NULL,
     "ReviewedByUserId" uuid NULL,
     "ReviewRemarks" text NULL,
+    "ReviewedAtUtc" timestamptz NULL,
     "CreatedAtUtc" timestamptz NOT NULL,
     "UpdatedAtUtc" timestamptz NULL
 );
