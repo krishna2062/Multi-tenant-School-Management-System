@@ -23,7 +23,7 @@ studentsRouter.use(requireAuth);
 
 studentsRouter.get(
   '/',
-  requireRoles('admin', 'teacher', 'hr', 'accountant'),
+  requireRoles('admin', 'teacher', 'hr', 'accountant', 'exam_section'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const page = Math.max(1, Number(req.query.page) || 1);
@@ -730,7 +730,7 @@ studentsRouter.delete(
 
 studentsRouter.get(
   '/:studentId/profile',
-  requireRoles('admin', 'teacher', 'hr', 'accountant', 'parent', 'student'),
+  requireRoles('admin', 'teacher', 'hr', 'accountant', 'exam_section', 'parent', 'student'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const actor = req.currentUser!;

@@ -28,7 +28,7 @@ export const hrService = {
     portalLogin?: {
       username: string;
       password: string;
-      role: 'teacher' | 'hr' | 'accountant';
+      role: 'teacher' | 'hr' | 'accountant' | 'exam_section';
       mustChangePassword?: boolean;
     };
   }): Promise<EmployeeDto> {
@@ -49,7 +49,7 @@ export const hrService = {
       joiningDate: string;
       employmentType: 'Full-Time' | 'Part-Time' | 'Contract';
       status: 'Active' | 'OnLeave' | 'Resigned' | 'Terminated';
-      portalRole?: 'teacher' | 'hr' | 'accountant';
+      portalRole?: 'teacher' | 'hr' | 'accountant' | 'exam_section';
     },
   ): Promise<EmployeeDto> {
     const res = await axiosClient.put<EmployeeDto>(`/hr/employees/${employeeId}`, payload);
@@ -61,21 +61,21 @@ export const hrService = {
     payload: {
       username: string;
       password?: string;
-      role: 'teacher' | 'hr' | 'accountant';
+      role: 'teacher' | 'hr' | 'accountant' | 'exam_section';
       mustChangePassword?: boolean;
     },
   ): Promise<{
     employeeId: string;
     userId: string;
     portalUsername: string;
-    portalRole: 'teacher' | 'hr' | 'accountant';
+    portalRole: 'teacher' | 'hr' | 'accountant' | 'exam_section';
     portalIsActive: boolean;
   }> {
     const res = await axiosClient.post<{
       employeeId: string;
       userId: string;
       portalUsername: string;
-      portalRole: 'teacher' | 'hr' | 'accountant';
+      portalRole: 'teacher' | 'hr' | 'accountant' | 'exam_section';
       portalIsActive: boolean;
     }>(`/hr/employees/${employeeId}/portal-login`, payload);
     return res.data;

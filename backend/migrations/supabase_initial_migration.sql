@@ -419,4 +419,33 @@ CREATE TABLE IF NOT EXISTS notices (
     "CreatedAtUtc" timestamptz NOT NULL,
     "UpdatedAtUtc" timestamptz NULL
 );
+
+ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "ReviewStatus" varchar(24) NOT NULL DEFAULT 'Draft';
+ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "SubmittedByUserId" uuid NULL;
+ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "SubmittedAtUtc" timestamptz NULL;
+ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "ReviewedByUserId" uuid NULL;
+ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "ReviewedAtUtc" timestamptz NULL;
+ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "ReviewRemarks" text NULL;
+ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "PublishedByUserId" uuid NULL;
+ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "PublishedAtUtc" timestamptz NULL;
+
+CREATE TABLE IF NOT EXISTS exam_routines (
+    "Id" uuid PRIMARY KEY,
+    "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
+    "ExaminationId" uuid NOT NULL REFERENCES examinations("Id") ON DELETE CASCADE,
+    "ClassRoomId" uuid NOT NULL REFERENCES class_rooms("Id") ON DELETE CASCADE,
+    "SubjectId" uuid NOT NULL REFERENCES subjects("Id") ON DELETE CASCADE,
+    "ExamDate" date NOT NULL,
+    "StartTime" text NOT NULL,
+    "EndTime" text NOT NULL,
+    "RoomNo" text NOT NULL DEFAULT 'TBD',
+    "FullMarks" numeric(6,2) NOT NULL DEFAULT 100,
+    "PassMarks" numeric(6,2) NOT NULL DEFAULT 40,
+    "Instructions" text NULL,
+    "CreatedByUserId" uuid NULL,
+    "CreatedAtUtc" timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAtUtc" timestamptz NULL
+);
+CREATE INDEX IF NOT EXISTS "IX_exam_routines_SchoolId_Exam_Class" ON exam_routines("SchoolId", "ExaminationId", "ClassRoomId");
+
 CREATE INDEX IF NOT EXISTS "IX_notices_SchoolId_PublishedAtUtc" ON notices("SchoolId", "PublishedAtUtc");

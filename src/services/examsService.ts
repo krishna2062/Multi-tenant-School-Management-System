@@ -1,5 +1,12 @@
 import { axiosClient } from '../lib/axiosClient';
-import type { ExaminationDto, ExamResultDto, MarksSheetDto } from '../types/domain';
+import type {
+  ExaminationDto,
+  ExamResultDto,
+  ExamReviewQueueItemDto,
+  ExamReviewStatus,
+  ExamRoutineDto,
+  MarksSheetDto,
+} from '../types/domain';
 
 export const examsService = {
   async listExaminations(): Promise<ExaminationDto[]> {
@@ -34,6 +41,82 @@ export const examsService = {
     await axiosClient.delete(`/examinations/${examinationId}`);
   },
 
+  async listRoutines(params?: {
+    examinationId?: string;
+    classId?: string;
+  }): Promise<ExamRoutineDto[]> {
+    const res = await axiosClient.get<ExamRoutineDto[]>('/examinations/routines', { params });
+    return res.data;
+  },
+
+  async createRoutine(payload: {
+    examinationId: string;
+    classId: string;
+    subjectId: string;
+    examDate: string;
+    startTime: string;
+    endTime: string;
+    roomNo?: string;
+    fullMarks: number;
+    passMarks: number;
+    instructions?: string;
+  }): Promise<ExamRoutineDto> {
+    const res = await axiosClient.post<ExamRoutineDto>('/examinations/routines', payload);
+    return res.data;
+  },
+
+  async updateRoutine(
+    routineId: string,
+    payload: {
+      examinationId: string;
+      classId: string;
+      subjectId: string;
+      examDate: string;
+      startTime: string;
+      endTime: string;
+      roomNo?: string;
+      fullMarks: number;
+      passMarks: number;
+      instructions?: string;
+    },
+  ): Promise<ExamRoutineDto> {
+    const res = await axiosClient.put<ExamRoutineDto>(
+      `/examinations/routines/${routineId}`,
+      payload,
+    );
+    return res.data;
+  },
+
+  async deleteRoutine(routineId: string): Promise<void> {
+    await axiosClient.delete(`/examinations/routines/${routineId}`);
+  },
+
+  async listReviewQueue(params?: {
+    examinationId?: string;
+  }): Promise<ExamReviewQueueItemDto[]> {
+    const res = await axiosClient.get<ExamReviewQueueItemDto[]>('/examinations/review-queue', {
+      params,
+    });
+    return res.data;
+  },
+
+  async reviewClassMarks(
+    examinationId: string,
+    payload: {
+      classId: string;
+      action: 'verify' | 'return' | 'publish' | 'unpublish';
+      remarks?: string;
+    },
+  ): Promise<{ examinationId: string; classId: string; reviewStatus: ExamReviewStatus; published: boolean }> {
+    const res = await axiosClient.post<{
+      examinationId: string;
+      classId: string;
+      reviewStatus: ExamReviewStatus;
+      published: boolean;
+    }>(`/examinations/${examinationId}/review`, payload);
+    return res.data;
+  },
+
   async getMarksSheet(
     examinationId: string,
     classId: string,
@@ -51,6 +134,8 @@ export const examsService = {
     payload: {
       classId: string;
       publish?: boolean;
+      action?: 'draft' | 'submit' | 'verify' | 'return' | 'publish';
+      reviewRemarks?: string;
       entries: Array<{
         studentId: string;
         subjectId: string;
@@ -59,11 +144,12 @@ export const examsService = {
         remarks?: string;
       }>;
     },
-  ): Promise<{ savedCount: number; published: boolean }> {
-    const res = await axiosClient.put<{ savedCount: number; published: boolean }>(
-      `/examinations/${examinationId}/marks-sheet`,
-      payload,
-    );
+  ): Promise<{ savedCount: number; published: boolean; reviewStatus?: ExamReviewStatus }> {
+    const res = await axiosClient.put<{
+      savedCount: number;
+      published: boolean;
+      reviewStatus?: ExamReviewStatus;
+    }>(`/examinations/${examinationId}/marks-sheet`, payload);
     return res.data;
   },
 

@@ -23,6 +23,7 @@ const SCHOOL_CREATABLE_DB_ROLES = new Set([
   'Parent',
   'Hr',
   'Accountant',
+  'ExamSection',
 ]);
 
 export const usersRouter = Router();
@@ -91,7 +92,7 @@ usersRouter.post(
     if (!SCHOOL_CREATABLE_DB_ROLES.has(dbRole)) {
       throw new HttpError(
         403,
-        'School Admin can only issue credentials for Teacher, Student, Parent, HR, or Accountant accounts. School Admin logins are issued by Super Admin.',
+        'School Admin can only issue credentials for Teacher, Student, Parent, HR, Accountant, or Exam Section accounts. School Admin logins are issued by Super Admin.',
         'ROLE_PROVISION_FORBIDDEN',
       );
     }

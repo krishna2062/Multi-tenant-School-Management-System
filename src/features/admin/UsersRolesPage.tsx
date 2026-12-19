@@ -27,7 +27,7 @@ const createUserSchema = z.object({
   email: z.string().trim().email('Valid email address is required'),
   fullName: z.string().trim().min(2, 'Full name is required'),
   phone: z.string().optional(),
-  role: z.enum(['teacher', 'student', 'parent', 'hr', 'accountant']),
+  role: z.enum(['teacher', 'student', 'parent', 'hr', 'accountant', 'exam_section']),
   password: z.string().min(8, 'Initial password must be at least 8 characters'),
   mustChangePassword: z.boolean(),
 });
@@ -41,7 +41,7 @@ const editUserSchema = z.object({
   email: z.string().trim().email('Valid email address is required'),
   fullName: z.string().trim().min(2, 'Full name is required'),
   phone: z.string().optional(),
-  role: z.enum(['teacher', 'student', 'parent', 'hr', 'accountant']),
+  role: z.enum(['teacher', 'student', 'parent', 'hr', 'accountant', 'exam_section']),
 });
 
 const resetPasswordSchema = z.object({
@@ -162,7 +162,8 @@ export function UsersRolesPage() {
       user.role === 'student' ||
       user.role === 'parent' ||
       user.role === 'hr' ||
-      user.role === 'accountant'
+      user.role === 'accountant' ||
+      user.role === 'exam_section'
         ? user.role
         : 'teacher';
     editForm.reset({
@@ -307,7 +308,7 @@ export function UsersRolesPage() {
     <DashboardLayout
       expectedRole="admin"
       title="School Users & Credential Desk"
-      subtitle="Issue and manage usernames & passwords for Teachers, Students, Parents, HR, and Accountants in your school"
+      subtitle="Issue and manage usernames & passwords for Teachers, Students, Parents, HR, Accountants, and Exam Section in your school"
       actions={
         <button
           type="button"
@@ -360,7 +361,7 @@ export function UsersRolesPage() {
         error={apiError}
         onRetry={() => void loadUsers()}
         emptyTitle="No school user accounts fetched"
-        emptyDescription="Teachers, Students, Parents, HR, and Accountant logins issued for your school will appear here once PostgreSQL is connected."
+        emptyDescription="Teachers, Students, Parents, HR, Accountant, and Exam Section logins issued for your school will appear here once PostgreSQL is connected."
         page={page}
         pageSize={pageSize}
         totalCount={totalCount}
@@ -373,7 +374,7 @@ export function UsersRolesPage() {
           School-Issued Roles &amp; Permission Matrix
         </h2>
         <p className="mt-1 text-xs text-slate-500">
-          School Admin issues logins for Teacher, Student, Parent, HR, and Accountant portals. School Admin logins themselves are provisioned by the Super Admin.
+          School Admin issues logins for Teacher, Student, Parent, HR, Accountant, and Exam Section portals. School Admin logins themselves are provisioned by the Super Admin.
         </p>
         <div className="mt-4 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {SCHOOL_CREATABLE_ROLES.map((item) => {
@@ -399,7 +400,7 @@ export function UsersRolesPage() {
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title="Issue School User Credentials"
-        subtitle="Create a Teacher, Student, Parent, HR, or Accountant login for your school"
+        subtitle="Create a Teacher, Student, Parent, HR, Accountant, or Exam Section login for your school"
       >
         <form onSubmit={createForm.handleSubmit(onSubmit)} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">

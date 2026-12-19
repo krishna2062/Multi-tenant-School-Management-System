@@ -2,7 +2,7 @@ import type { PermissionCode, RoleCode } from '../types/auth';
 import type { NavGroup, RolePortalMeta } from '../types/navigation';
 
 export const SCHOOL_CREATABLE_ROLES: Array<{
-  role: 'teacher' | 'student' | 'parent' | 'hr' | 'accountant';
+  role: 'teacher' | 'student' | 'parent' | 'hr' | 'accountant' | 'exam_section';
   label: string;
 }> = [
   { role: 'teacher', label: 'Teacher' },
@@ -10,6 +10,7 @@ export const SCHOOL_CREATABLE_ROLES: Array<{
   { role: 'parent', label: 'Parent / Guardian' },
   { role: 'hr', label: 'HR Manager' },
   { role: 'accountant', label: 'Accountant' },
+  { role: 'exam_section', label: 'Exam Section' },
 ];
 
 export const ROLE_PORTALS: Record<RoleCode, RolePortalMeta> = {
@@ -61,6 +62,13 @@ export const ROLE_PORTALS: Record<RoleCode, RolePortalMeta> = {
     portalName: 'Accounts & Billing Desk',
     homePath: '/accountant/dashboard',
     accentNote: 'Fee structures, invoices, receipts, dues & expenses',
+  },
+  exam_section: {
+    role: 'exam_section',
+    label: 'Exam Section',
+    portalName: 'Examination Controller Desk',
+    homePath: '/exam/dashboard',
+    accentNote: 'Exam notices, exam routines, student details, marks recheck & final result publishing',
   },
 };
 
@@ -165,6 +173,16 @@ export const ROLE_PERMISSIONS: Record<RoleCode, PermissionCode[]> = {
     'fees.refund',
     'expenses.manage',
     'payroll.manage',
+    'leave.request',
+    'reports.view',
+  ],
+  exam_section: [
+    'student.read',
+    'exam.manage',
+    'marks.enter',
+    'results.publish',
+    'results.read',
+    'notices.manage',
     'leave.request',
     'reports.view',
   ],
@@ -377,6 +395,31 @@ export const ROLE_NAVIGATION: Record<RoleCode, NavGroup[]> = {
       items: [
         { id: 'acc-reports', label: 'Financial Reports', path: '/accountant/reports', icon: 'BarChart3' },
         { id: 'acc-profile', label: 'My Profile', path: '/accountant/profile', icon: 'UserCircle' },
+      ],
+    },
+  ],
+  exam_section: [
+    {
+      groupLabel: 'Examination Control',
+      items: [
+        { id: 'exam-dashboard', label: 'Dashboard', path: '/exam/dashboard', icon: 'LayoutDashboard' },
+        { id: 'exam-notices', label: 'Exam Notices', path: '/exam/notices', icon: 'Bell' },
+        { id: 'exam-exams', label: 'Examinations', path: '/exam/examinations', icon: 'FileSpreadsheet' },
+        { id: 'exam-routine', label: 'Exam Routine', path: '/exam/routine', icon: 'CalendarClock' },
+      ],
+    },
+    {
+      groupLabel: 'Recheck & Publishing',
+      items: [
+        { id: 'exam-review', label: 'Marks Review & Publish', path: '/exam/marks-review', icon: 'ClipboardCheck' },
+        { id: 'exam-results', label: 'Results & Certificates', path: '/exam/results', icon: 'Award' },
+      ],
+    },
+    {
+      groupLabel: 'Directory & Account',
+      items: [
+        { id: 'exam-students', label: 'All Students', path: '/exam/students', icon: 'GraduationCap' },
+        { id: 'exam-profile', label: 'My Profile', path: '/exam/profile', icon: 'UserCircle' },
       ],
     },
   ],

@@ -23,6 +23,7 @@ const ROLE_LABELS: Record<string, string> = {
   parent: 'Parent',
   hr: 'HR Manager',
   accountant: 'Accountant',
+  exam_section: 'Exam Section',
 };
 
 function computeDays(fromDate: string, toDate: string): number {

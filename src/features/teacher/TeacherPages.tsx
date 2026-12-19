@@ -910,7 +910,7 @@ export function TeacherMarksPage() {
           rowKey={(r) => r.id}
           isLoading={resultsLoading}
           emptyTitle="No student results recorded yet"
-          emptyDescription="Enter marks under Manual Marks Entry to generate and publish report cards."
+          emptyDescription="Enter marks under Manual Marks Entry and submit them to the Exam Section for recheck and final publishing."
         />
       )}
 

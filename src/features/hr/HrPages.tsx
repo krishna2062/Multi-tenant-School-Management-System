@@ -63,7 +63,7 @@ const employeeSchema = z
     email: z.string().trim().email('Valid email is required'),
     joiningDate: z.string().min(1, 'Joining date is required'),
     employmentType: z.enum(['Full-Time', 'Part-Time', 'Contract']),
-    portalRoleChoice: z.enum(['none', 'teacher', 'hr', 'accountant']),
+    portalRoleChoice: z.enum(['none', 'teacher', 'hr', 'accountant', 'exam_section']),
     username: z.string().optional(),
     password: z.string().optional(),
   })
@@ -98,15 +98,16 @@ const editEmployeeSchema = z.object({
   status: z.enum(['Active', 'OnLeave', 'Resigned', 'Terminated']),
 });
 
-const HR_ROLE_LABELS: Record<'teacher' | 'hr' | 'accountant', string> = {
+const HR_ROLE_LABELS: Record<'teacher' | 'hr' | 'accountant' | 'exam_section', string> = {
   hr: 'HR Manager',
   accountant: 'Accountant',
+  exam_section: 'Exam Section',
   teacher: 'Teacher',
 };
 
 const noticeSchema = z.object({
   title: z.string().trim().min(3, 'Title is required'),
-  audienceRole: z.enum(['all', 'teacher', 'student', 'parent', 'hr', 'accountant']),
+  audienceRole: z.enum(['all', 'teacher', 'student', 'parent', 'hr', 'accountant', 'exam_section']),
   body: z.string().trim().min(5, 'Notice body is required'),
 });
 
@@ -392,6 +393,7 @@ export function HrStaffDirectoryPage() {
           <option value="teacher">Teacher</option>
           <option value="hr">HR Manager</option>
           <option value="accountant">Accountant</option>
+          <option value="exam_section">Exam Section</option>
           <option value="none">General Staff (No Login)</option>
         </select>
       </div>
@@ -445,6 +447,7 @@ export function HrStaffDirectoryPage() {
                 { value: 'teacher', label: 'Teacher Portal Login' },
                 { value: 'hr', label: 'HR Manager Portal Login' },
                 { value: 'accountant', label: 'Accountant Portal Login' },
+                { value: 'exam_section', label: 'Exam Section Portal Login' },
               ]}
               registration={register('portalRoleChoice')}
               error={errors.portalRoleChoice}
@@ -768,7 +771,7 @@ export function HrNoticesPage() {
 
   const openEdit = (n: NoticeDto) => {
     setEditTarget(n);
-    const validAud = (['all', 'teacher', 'student', 'parent', 'hr', 'accountant'].includes(n.audienceRole)
+    const validAud = (['all', 'teacher', 'student', 'parent', 'hr', 'accountant', 'exam_section'].includes(n.audienceRole)
       ? n.audienceRole
       : 'all') as z.infer<typeof noticeSchema>['audienceRole'];
     form.reset({ title: n.title, audienceRole: validAud, body: n.body });
@@ -891,6 +894,7 @@ export function HrNoticesPage() {
               { value: 'teacher', label: 'Teachers' },
               { value: 'hr', label: 'HR' },
               { value: 'accountant', label: 'Accounting' },
+              { value: 'exam_section', label: 'Exam Section' },
             ]}
             registration={form.register('audienceRole')}
             error={form.formState.errors.audienceRole}

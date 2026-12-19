@@ -13,7 +13,8 @@ export type RoleKey =
   | 'student'
   | 'parent'
   | 'hr'
-  | 'accountant';
+  | 'accountant'
+  | 'exam_section';
 
 export type DbRole =
   | 'SuperAdmin'
@@ -22,7 +23,8 @@ export type DbRole =
   | 'Student'
   | 'Parent'
   | 'Hr'
-  | 'Accountant';
+  | 'Accountant'
+  | 'ExamSection';
 
 export const ROLE_TO_DB: Record<RoleKey, DbRole> = {
   superadmin: 'SuperAdmin',
@@ -32,6 +34,7 @@ export const ROLE_TO_DB: Record<RoleKey, DbRole> = {
   parent: 'Parent',
   hr: 'Hr',
   accountant: 'Accountant',
+  exam_section: 'ExamSection',
 };
 
 export const DB_TO_ROLE: Record<string, RoleKey> = {
@@ -42,6 +45,7 @@ export const DB_TO_ROLE: Record<string, RoleKey> = {
   Parent: 'parent',
   Hr: 'hr',
   Accountant: 'accountant',
+  ExamSection: 'exam_section',
 };
 
 export const ROLE_PERMISSIONS: Record<RoleKey, string[]> = {
@@ -145,6 +149,18 @@ export const ROLE_PERMISSIONS: Record<RoleKey, string[]> = {
     'fees.refund',
     'expenses.manage',
     'payroll.manage',
+    'leave.request',
+    'reports.view',
+  ],
+  exam_section: [
+    'student.read',
+    'classes.manage',
+    'subjects.manage',
+    'exam.manage',
+    'marks.enter',
+    'results.publish',
+    'results.read',
+    'notices.manage',
     'leave.request',
     'reports.view',
   ],

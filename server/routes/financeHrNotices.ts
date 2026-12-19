@@ -1069,7 +1069,7 @@ hrRouter.get(
     }
     if (roleFilter === 'none') {
       conditions.push(`e."UserId" IS NULL`);
-    } else if (roleFilter && ['teacher', 'hr', 'accountant'].includes(roleFilter)) {
+    } else if (roleFilter && ['teacher', 'hr', 'accountant', 'exam_section'].includes(roleFilter)) {
       params.push(parseRoleKey(roleFilter));
       conditions.push(`u."Role" = $${params.length}`);
     }
@@ -1215,10 +1215,10 @@ hrRouter.post(
           throw new HttpError(409, `Username '${username}' already exists.`, 'DUPLICATE_USERNAME');
         }
         const dbRole = parseRoleKey(String(body.portalLogin.role ?? ''));
-        if (!['Teacher', 'Hr', 'Accountant'].includes(dbRole)) {
+        if (!['Teacher', 'Hr', 'Accountant', 'ExamSection'].includes(dbRole)) {
           throw new HttpError(
             403,
-            'Employee login role must be teacher, hr, or accountant.',
+            'Employee login role must be teacher, hr, accountant, or exam_section.',
             'FORBIDDEN',
           );
         }
@@ -1399,7 +1399,7 @@ hrRouter.put(
         let nextDbRole: string | null = null;
         if (body.portalRole && req.currentUser?.role === 'admin') {
           const parsed = parseRoleKey(String(body.portalRole));
-          if (['Teacher', 'Hr', 'Accountant'].includes(parsed)) {
+          if (['Teacher', 'Hr', 'Accountant', 'ExamSection'].includes(parsed)) {
             nextDbRole = parsed;
           }
         }
@@ -1462,10 +1462,10 @@ hrRouter.post(
     const username = String(body.username ?? '').trim();
     const password = String(body.password ?? '');
     const dbRole = parseRoleKey(String(body.role ?? ''));
-    if (!['Teacher', 'Hr', 'Accountant'].includes(dbRole)) {
+    if (!['Teacher', 'Hr', 'Accountant', 'ExamSection'].includes(dbRole)) {
       throw new HttpError(
         403,
-        'Staff portal role must be teacher, hr, or accountant.',
+        'Staff portal role must be teacher, hr, accountant, or exam_section.',
         'FORBIDDEN',
       );
     }
@@ -1609,7 +1609,7 @@ hrRouter.delete(
       );
       if (existing.UserId) {
         await query(
-          `DELETE FROM app_users WHERE "Id" = $1 AND "SchoolId" = $2 AND "Role" IN ('Teacher', 'Hr', 'Accountant')`,
+          `DELETE FROM app_users WHERE "Id" = $1 AND "SchoolId" = $2 AND "Role" IN ('Teacher', 'Hr', 'Accountant', 'ExamSection')`,
           [existing.UserId, schoolId],
           client,
         );
@@ -1970,7 +1970,7 @@ noticesRouter.get(
       `SELECT "Id", "Title", "Body", "AudienceRole", "PublishedAtUtc", "PublishedByName"
          FROM notices
         WHERE ("SchoolId" IS NULL OR "SchoolId" = $1)
-          AND ("AudienceRole" = 'all' OR "AudienceRole" = $2 OR $2 = 'admin' OR $2 = 'superadmin')
+          AND ("AudienceRole" = 'all' OR "AudienceRole" = $2 OR $2 = 'admin' OR $2 = 'superadmin' OR $2 = 'exam_section')
         ORDER BY "PublishedAtUtc" DESC`,
       [actor.schoolId, actor.role],
     );
@@ -1991,7 +1991,7 @@ noticesRouter.get(
 
 noticesRouter.post(
   '/',
-  requireRoles('admin', 'hr', 'teacher'),
+  requireRoles('admin', 'hr', 'teacher', 'exam_section'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const actor = req.currentUser!;
@@ -2023,7 +2023,7 @@ noticesRouter.post(
 
 noticesRouter.put(
   '/:noticeId',
-  requireRoles('admin', 'hr', 'teacher'),
+  requireRoles('admin', 'hr', 'teacher', 'exam_section'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const noticeId = assertUuid(req.params.noticeId, 'noticeId');
@@ -2060,7 +2060,7 @@ noticesRouter.put(
 
 noticesRouter.delete(
   '/:noticeId',
-  requireRoles('admin', 'hr', 'teacher'),
+  requireRoles('admin', 'hr', 'teacher', 'exam_section'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const noticeId = assertUuid(req.params.noticeId, 'noticeId');

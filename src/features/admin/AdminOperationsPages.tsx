@@ -127,7 +127,7 @@ const employeeEditSchema = z.object({
   joiningDate: z.string().min(1, 'Joining date is required'),
   employmentType: z.enum(['Full-Time', 'Part-Time', 'Contract']),
   status: z.enum(['Active', 'OnLeave', 'Resigned', 'Terminated']),
-  portalRole: z.enum(['teacher', 'hr', 'accountant', '']).optional(),
+  portalRole: z.enum(['teacher', 'hr', 'accountant', 'exam_section', '']).optional(),
 });
 
 const staffRegisterSchema = z
@@ -140,7 +140,7 @@ const staffRegisterSchema = z
     email: z.string().trim().email('Valid email is required'),
     joiningDate: z.string().min(1, 'Joining date is required'),
     employmentType: z.enum(['Full-Time', 'Part-Time', 'Contract']),
-    portalRoleChoice: z.enum(['hr', 'accountant', 'teacher', 'none']),
+    portalRoleChoice: z.enum(['hr', 'accountant', 'exam_section', 'teacher', 'none']),
     username: z.string().optional(),
     password: z.string().optional(),
     mustChangePassword: z.boolean(),
@@ -166,7 +166,7 @@ const staffRegisterSchema = z
 
 const staffPortalLoginSchema = z
   .object({
-    role: z.enum(['hr', 'accountant', 'teacher']),
+    role: z.enum(['hr', 'accountant', 'exam_section', 'teacher']),
     username: z.string().trim().min(3, 'Username must be at least 3 characters'),
     password: z.string().optional(),
     hasExistingLogin: z.boolean().optional(),
@@ -191,9 +191,10 @@ const adminExpenseSchema = z.object({
   paymentMethod: z.enum(['Cash', 'Bank Transfer', 'Cheque']),
 });
 
-const STAFF_ROLE_LABELS: Record<'teacher' | 'hr' | 'accountant', string> = {
+const STAFF_ROLE_LABELS: Record<'teacher' | 'hr' | 'accountant' | 'exam_section', string> = {
   hr: 'HR Manager',
   accountant: 'Accountant',
+  exam_section: 'Exam Section',
   teacher: 'Teacher',
 };
 
@@ -248,7 +249,7 @@ const collectPaymentSchema = z.object({
 
 const noticeSchema = z.object({
   title: z.string().trim().min(3, 'Notice title is required'),
-  audienceRole: z.enum(['all', 'teacher', 'student', 'parent', 'hr', 'accountant']),
+  audienceRole: z.enum(['all', 'teacher', 'student', 'parent', 'hr', 'accountant', 'exam_section']),
   body: z.string().trim().min(5, 'Notice body is required'),
 });
 
@@ -944,6 +945,7 @@ export function AdminTeachersPage() {
               { value: 'teacher', label: 'Teacher' },
               { value: 'hr', label: 'HR Manager' },
               { value: 'accountant', label: 'Accountant' },
+              { value: 'exam_section', label: 'Exam Section' },
             ]}
             registration={loginForm.register('role')}
             error={loginForm.formState.errors.role}
@@ -2781,7 +2783,7 @@ export function AdminNoticesPage() {
 
   const openEdit = (n: NoticeDto) => {
     setEditTarget(n);
-    const validAudience = (['all', 'teacher', 'student', 'parent', 'hr', 'accountant'].includes(n.audienceRole)
+    const validAudience = (['all', 'teacher', 'student', 'parent', 'hr', 'accountant', 'exam_section'].includes(n.audienceRole)
       ? n.audienceRole
       : 'all') as z.infer<typeof noticeSchema>['audienceRole'];
     form.reset({ title: n.title, audienceRole: validAudience, body: n.body });
@@ -2907,6 +2909,7 @@ export function AdminNoticesPage() {
               { value: 'parent', label: 'Parents Only' },
               { value: 'hr', label: 'HR Only' },
               { value: 'accountant', label: 'Accountant Only' },
+              { value: 'exam_section', label: 'Exam Section Only' },
             ]}
             registration={form.register('audienceRole')}
             error={form.formState.errors.audienceRole}
@@ -3060,13 +3063,16 @@ export function AdminHrPage() {
     setCreateOpen(true);
   };
 
-  const handleRoleChoiceChange = (nextRole: 'hr' | 'accountant' | 'teacher' | 'none') => {
+  const handleRoleChoiceChange = (nextRole: 'hr' | 'accountant' | 'exam_section' | 'teacher' | 'none') => {
     if (nextRole === 'hr') {
       createForm.setValue('departmentName', 'Human Resources');
       createForm.setValue('designation', 'HR Manager');
     } else if (nextRole === 'accountant') {
       createForm.setValue('departmentName', 'Accounts & Finance');
       createForm.setValue('designation', 'Accountant');
+    } else if (nextRole === 'exam_section') {
+      createForm.setValue('departmentName', 'Examination');
+      createForm.setValue('designation', 'Exam Controller');
     } else if (nextRole === 'teacher') {
       createForm.setValue('departmentName', 'Academics');
       createForm.setValue('designation', 'Teacher');
@@ -3277,8 +3283,8 @@ export function AdminHrPage() {
   return (
     <DashboardLayout
       expectedRole="admin"
-      title="Staff, HR & Accountant Management"
-      subtitle="Add staff, HR managers, accountants, and teachers with role-based usernames & passwords"
+      title="Staff, HR, Accounts & Exam Section"
+      subtitle="Add staff, HR managers, accountants, exam controllers, and teachers with role-based usernames & passwords"
       actions={
         <button
           type="button"
@@ -3305,6 +3311,7 @@ export function AdminHrPage() {
           <option value="">All Staff Roles</option>
           <option value="hr">HR Managers (hr)</option>
           <option value="accountant">Accountants (accountant)</option>
+          <option value="exam_section">Exam Section (exam_section)</option>
           <option value="teacher">Teachers (teacher)</option>
           <option value="none">General Staff (No Login)</option>
         </select>
@@ -3318,7 +3325,7 @@ export function AdminHrPage() {
         error={apiError}
         onRetry={() => void loadEmployees()}
         emptyTitle="No staff profiles recorded"
-        emptyDescription="Click 'Add Staff / HR & Issue Login' to add HR Managers, Accountants, Teachers, or general school staff."
+        emptyDescription="Click 'Add Staff / HR & Issue Login' to add HR Managers, Accountants, Exam Section, Teachers, or general school staff."
         emptyAction={
           <button
             type="button"
@@ -3333,7 +3340,7 @@ export function AdminHrPage() {
       <FormModal
         isOpen={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="Add Staff / HR / Accountant & Issue Login"
+        title="Add Staff / HR / Accountant / Exam Section & Issue Login"
         subtitle="Select the staff portal role and create username & password credentials for login"
         maxWidthClass="max-w-2xl"
       >
@@ -3347,13 +3354,14 @@ export function AdminHrPage() {
               options={[
                 { value: 'hr', label: 'HR Manager (HR Portal Login)' },
                 { value: 'accountant', label: 'Accountant (Finance Portal Login)' },
+                { value: 'exam_section', label: 'Exam Section (Exam Controller Login)' },
                 { value: 'teacher', label: 'Teacher (Teacher Portal Login)' },
                 { value: 'none', label: 'General Staff (No Portal Login)' },
               ]}
               registration={createForm.register('portalRoleChoice', {
                 onChange: (e) =>
                   handleRoleChoiceChange(
-                    e.target.value as 'hr' | 'accountant' | 'teacher' | 'none',
+                    e.target.value as 'hr' | 'accountant' | 'exam_section' | 'teacher' | 'none',
                   ),
               })}
               error={createForm.formState.errors.portalRoleChoice}
@@ -3538,6 +3546,7 @@ export function AdminHrPage() {
                 options={[
                   { value: 'hr', label: 'HR Manager' },
                   { value: 'accountant', label: 'Accountant' },
+                  { value: 'exam_section', label: 'Exam Section' },
                   { value: 'teacher', label: 'Teacher' },
                 ]}
                 registration={editForm.register('portalRole')}
@@ -3569,6 +3578,7 @@ export function AdminHrPage() {
             options={[
               { value: 'hr', label: 'HR Manager (HR Portal)' },
               { value: 'accountant', label: 'Accountant (Finance Portal)' },
+              { value: 'exam_section', label: 'Exam Section (Exam Controller Portal)' },
               { value: 'teacher', label: 'Teacher (Teacher Portal)' },
             ]}
             registration={loginForm.register('role')}

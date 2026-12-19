@@ -28,7 +28,19 @@ export const PrintableResultModal: React.FC<PrintableResultModalProps> = ({
       <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl print:max-h-none print:max-w-none print:rounded-none print:shadow-none">
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3 print:hidden">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">Student Report Card / Grade Sheet</h3>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">Student Report Card / Grade Sheet</h3>
+              {result.reviewStatus && result.reviewStatus !== 'Published' && (
+                <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">
+                  {result.reviewStatus} Preview
+                </span>
+              )}
+              {result.isPublished && (
+                <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
+                  Official Published
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-500">
               Format: <span className="font-medium capitalize">{format}</span>
             </p>

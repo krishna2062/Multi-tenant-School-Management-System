@@ -90,7 +90,7 @@ export interface EmployeeDto {
   id: string;
   userId?: string | null;
   portalUsername?: string | null;
-  portalRole?: 'teacher' | 'hr' | 'accountant' | null;
+  portalRole?: 'teacher' | 'hr' | 'accountant' | 'exam_section' | null;
   portalIsActive?: boolean | null;
   employeeCode: string;
   fullName: string;
@@ -164,6 +164,53 @@ export interface ExamResultSubjectDto {
   remarks?: string;
 }
 
+export type ExamReviewStatus = 'Draft' | 'Submitted' | 'Returned' | 'Verified' | 'Published';
+
+export interface ExamRoutineDto {
+  id: string;
+  examinationId: string;
+  examinationName: string;
+  classId: string;
+  className: string;
+  subjectId: string;
+  subjectCode: string;
+  subjectName: string;
+  examDate: string;
+  startTime: string;
+  endTime: string;
+  roomNo: string;
+  fullMarks: number;
+  passMarks: number;
+  instructions: string;
+}
+
+export interface ExamReviewQueueItemDto {
+  examinationId: string;
+  examinationName: string;
+  examType: string;
+  examDate: string;
+  examStatus: string;
+  classId: string;
+  className: string;
+  classTeacherName: string | null;
+  studentCount: number;
+  subjectCount: number;
+  totalMarkCount: number;
+  draftCount: number;
+  submittedCount: number;
+  returnedCount: number;
+  verifiedCount: number;
+  publishedCount: number;
+  reviewStatus: ExamReviewStatus;
+  submittedByName: string | null;
+  submittedAt: string | null;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+  publishedByName: string | null;
+  publishedAt: string | null;
+  reviewRemarks: string | null;
+}
+
 export interface ExamResultDto {
   id: string;
   examinationId?: string;
@@ -185,6 +232,14 @@ export interface ExamResultDto {
   gpa?: number;
   passStatus: 'Pass' | 'Fail';
   isPublished: boolean;
+  reviewStatus?: ExamReviewStatus;
+  submittedByName?: string | null;
+  submittedAt?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  reviewRemarks?: string | null;
+  publishedByName?: string | null;
+  publishedAt?: string | null;
   subjects?: ExamResultSubjectDto[];
 }
 
@@ -199,9 +254,22 @@ export interface MarksSheetDto {
   classTeacherName: string | null;
   isClassTeacher: boolean;
   canEdit: boolean;
+  canPublish: boolean;
   isClassPublished: boolean;
+  reviewStatus: ExamReviewStatus;
+  draftCount: number;
+  submittedCount: number;
+  returnedCount: number;
+  verifiedCount: number;
   publishedMarkCount: number;
   totalMarkCount: number;
+  submittedByName?: string | null;
+  submittedAt?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  reviewRemarks?: string | null;
+  publishedByName?: string | null;
+  publishedAt?: string | null;
   subjects: ClassSubjectSummaryDto[];
   students: Array<{
     id: string;
@@ -216,7 +284,13 @@ export interface MarksSheetDto {
     string,
     Record<
       string,
-      { marksObtained: number; isAbsent: boolean; remarks: string; isPublished: boolean }
+      {
+        marksObtained: number;
+        isAbsent: boolean;
+        remarks: string;
+        isPublished: boolean;
+        reviewStatus?: string;
+      }
     >
   >;
 }

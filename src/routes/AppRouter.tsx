@@ -87,6 +87,15 @@ import {
   AccountantReportsPage,
   AccountantStudentFeesPage,
 } from '../features/accountant/AccountantPages';
+import {
+  ExamDashboardPage,
+  ExamExaminationsPage,
+  ExamMarksReviewPage,
+  ExamNoticesPage,
+  ExamResultsPage,
+  ExamRoutinePage,
+  ExamStudentsPage,
+} from '../features/exam/ExamSectionPages';
 
 function RootRedirect() {
   const { isAuthenticated, user } = useAuth();
@@ -203,6 +212,18 @@ export function AppRouter() {
         <Route path="/accountant/expenses" element={<AccountantExpensesPage />} />
         <Route path="/accountant/reports" element={<AccountantReportsPage />} />
         <Route path="/accountant/profile" element={<ProfileSettingsPage />} />
+      </Route>
+
+      {/* Exam Section Portal */}
+      <Route element={<ProtectedRoute allowedRoles={['exam_section']} />}>
+        <Route path="/exam/dashboard" element={<ExamDashboardPage />} />
+        <Route path="/exam/notices" element={<ExamNoticesPage />} />
+        <Route path="/exam/examinations" element={<ExamExaminationsPage />} />
+        <Route path="/exam/routine" element={<ExamRoutinePage />} />
+        <Route path="/exam/students" element={<ExamStudentsPage />} />
+        <Route path="/exam/marks-review" element={<ExamMarksReviewPage />} />
+        <Route path="/exam/results" element={<ExamResultsPage />} />
+        <Route path="/exam/profile" element={<ProfileSettingsPage />} />
       </Route>
 
       <Route path="*" element={<RootRedirect />} />

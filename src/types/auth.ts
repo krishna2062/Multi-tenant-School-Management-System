@@ -5,14 +5,16 @@ export type RoleCode =
   | 'student'
   | 'parent'
   | 'hr'
-  | 'accountant';
+  | 'accountant'
+  | 'exam_section';
 
 export type SchoolCreatableRoleCode =
   | 'teacher'
   | 'student'
   | 'parent'
   | 'hr'
-  | 'accountant';
+  | 'accountant'
+  | 'exam_section';
 
 export type PermissionCode =
   | 'platform.schools.manage'
