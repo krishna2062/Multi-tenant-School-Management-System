@@ -493,20 +493,39 @@ export function validateImageDataUrl(value: unknown, label = 'image'): string | 
   );
 }
 
+function collectRequestHosts(req: Request): string[] {
+  const hosts = new Set<string>();
+  const forwarded = req.headers['x-forwarded-host'];
+  if (typeof forwarded === 'string') {
+    for (const part of forwarded.split(',')) {
+      const cleaned = part.trim().toLowerCase();
+      if (cleaned) hosts.add(cleaned);
+    }
+  } else if (Array.isArray(forwarded)) {
+    for (const entry of forwarded) {
+      for (const part of entry.split(',')) {
+        const cleaned = part.trim().toLowerCase();
+        if (cleaned) hosts.add(cleaned);
+      }
+    }
+  }
+  if (typeof req.headers.host === 'string' && req.headers.host.trim()) {
+    hosts.add(req.headers.host.trim().toLowerCase());
+  }
+  return [...hosts];
+}
+
 export function assertSafeCsrfOnCookieMutation(req: Request): void {
   const origin = req.headers.origin;
   const referer = req.headers.referer;
-  const host = (req.headers['x-forwarded-host'] || req.headers.host || '')
-    .toString()
-    .split(',')[0]
-    .trim();
+  const hosts = collectRequestHosts(req);
   const hasAjaxHeader = req.headers['x-requested-with'] === 'XMLHttpRequest';
 
   if (origin) {
-    if (host) {
+    if (hosts.length > 0) {
       try {
-        const originHost = new URL(origin).host;
-        if (originHost === host) return;
+        const originHost = new URL(origin).host.toLowerCase();
+        if (hosts.includes(originHost)) return;
       } catch {
         throw new HttpError(403, 'Cross-site request blocked.', 'CSRF_BLOCKED');
       }
@@ -514,10 +533,10 @@ export function assertSafeCsrfOnCookieMutation(req: Request): void {
     throw new HttpError(403, 'Cross-site request blocked.', 'CSRF_BLOCKED');
   }
 
-  if (referer && host) {
+  if (referer && hosts.length > 0) {
     try {
-      const refHost = new URL(referer).host;
-      if (refHost === host) return;
+      const refHost = new URL(referer).host.toLowerCase();
+      if (hosts.includes(refHost)) return;
     } catch {
       throw new HttpError(403, 'Cross-site request blocked.', 'CSRF_BLOCKED');
     }

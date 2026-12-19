@@ -3,6 +3,7 @@ import { LoginPage } from '../features/auth/LoginPage';
 import { ProtectedRoute } from '../features/auth/ProtectedRoute';
 import { useAuth } from '../features/auth/AuthContext';
 import { ROLE_PORTALS } from '../lib/rbac';
+import { getLastRoute } from '../lib/routeMemory';
 import { ProfileSettingsPage } from '../features/shared/ProfileSettingsPage';
 import { SuperAdminDashboardPage } from '../features/superadmin/SuperAdminDashboardPage';
 import { SuperAdminSchoolsPage } from '../features/superadmin/SuperAdminSchoolsPage';
@@ -98,11 +99,23 @@ import {
 } from '../features/exam/ExamSectionPages';
 
 function RootRedirect() {
-  const { isAuthenticated, user } = useAuth();
+  const { isAuthenticated, isInitializing, user } = useAuth();
+  if (isInitializing && !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f1f5f9] text-sm font-medium text-slate-600">
+        Restoring session...
+      </div>
+    );
+  }
   if (!isAuthenticated || !user) {
     return <Navigate to="/login" replace />;
   }
-  return <Navigate to={ROLE_PORTALS[user.role].homePath} replace />;
+  return (
+    <Navigate
+      to={getLastRoute(user.role) || ROLE_PORTALS[user.role].homePath}
+      replace
+    />
+  );
 }
 
 export function AppRouter() {

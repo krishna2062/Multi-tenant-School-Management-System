@@ -108,8 +108,17 @@ export function StudentProfileModal({
           {loading ? (
             <div className="py-12 text-center text-sm text-slate-500">Loading student profile...</div>
           ) : error ? (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-              {error}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+              <span>{error}</span>
+              {studentId && (
+                <button
+                  type="button"
+                  onClick={() => void loadProfile(studentId)}
+                  className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           ) : stu && profile ? (
             <>

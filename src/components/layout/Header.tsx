@@ -31,6 +31,14 @@ export function Header({
           <Menu className="h-4 w-4" />
         </button>
 
+        {role !== 'superadmin' && schoolSettings.logoUrl && (
+          <img
+            src={schoolSettings.logoUrl}
+            alt={schoolSettings.schoolName}
+            className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5 lg:hidden"
+          />
+        )}
+
         <div className="min-w-0">
           <Breadcrumbs role={role} />
         </div>
@@ -41,7 +49,11 @@ export function Header({
           {schoolSettings.activeSessionName}
         </span>
         <NotificationPanel />
-        <ProfileDropdown user={user} onLogout={onLogout} />
+        <ProfileDropdown
+          user={user}
+          schoolSettings={schoolSettings}
+          onLogout={onLogout}
+        />
       </div>
     </header>
   );

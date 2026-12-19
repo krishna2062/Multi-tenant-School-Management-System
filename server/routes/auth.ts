@@ -58,10 +58,18 @@ const passwordChangeRateLimiter = createRateLimiter({
 
 function isHttpsRequest(req: Request): boolean {
   const forwardedProto = req.headers['x-forwarded-proto'];
-  return (
-    req.secure ||
-    (typeof forwardedProto === 'string' && forwardedProto.includes('https'))
-  );
+  if (typeof forwardedProto === 'string' && forwardedProto.toLowerCase().includes('https')) {
+    return true;
+  }
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin.toLowerCase().startsWith('https://')) {
+    return true;
+  }
+  const referer = req.headers.referer;
+  if (typeof referer === 'string' && referer.toLowerCase().startsWith('https://')) {
+    return true;
+  }
+  return Boolean(req.secure);
 }
 
 function serializeRefreshCookie(

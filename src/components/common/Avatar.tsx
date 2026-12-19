@@ -5,6 +5,7 @@ interface AvatarProps {
   name: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   shape?: 'circle' | 'rounded';
+  fit?: 'cover' | 'contain';
   className?: string;
 }
 
@@ -31,6 +32,7 @@ export const Avatar: React.FC<AvatarProps> = ({
   name,
   size = 'sm',
   shape = 'circle',
+  fit = 'cover',
   className = '',
 }) => {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -43,13 +45,14 @@ export const Avatar: React.FC<AvatarProps> = ({
   }, [cleanSrc, failedSrc]);
 
   const shapeClass = shape === 'circle' ? 'rounded-full' : 'rounded-xl';
+  const fitClass = fit === 'contain' ? 'object-contain p-0.5' : 'object-cover';
   if (cleanSrc && cleanSrc !== failedSrc) {
     return (
       <img
         src={cleanSrc}
         alt={name}
         onError={() => setFailedSrc(cleanSrc)}
-        className={`shrink-0 border border-slate-200 bg-white object-cover ${SIZE_CLASSES[size]} ${shapeClass} ${className}`}
+        className={`shrink-0 border border-slate-200 bg-white ${fitClass} ${SIZE_CLASSES[size]} ${shapeClass} ${className}`}
       />
     );
   }

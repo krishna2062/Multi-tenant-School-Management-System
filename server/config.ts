@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import tls from 'node:tls';
 import dotenv from 'dotenv';
 
 function loadEnvFallbacks() {
@@ -24,7 +25,7 @@ export interface PgConnectionConfig {
   database: string;
   user: string;
   password: string;
-  ssl: false | { rejectUnauthorized: boolean; ca?: string };
+  ssl: false | { rejectUnauthorized: boolean; ca?: string | string[] };
   isLocalHost: boolean;
 }
 
@@ -99,15 +100,32 @@ function parseQueryParams(queryStr: string): Record<string, string> {
   return out;
 }
 
+function normalizePemCa(raw: string): string | undefined {
+  const unescaped = raw.replace(/\\n/g, '\n').trim();
+  if (!unescaped.includes('-----BEGIN CERTIFICATE-----')) {
+    return undefined;
+  }
+  return unescaped;
+}
+
 function loadOptionalCaCert(): string | undefined {
   const inlineCa = sanitizeEnvValue(process.env.DATABASE_CA_CERT);
   if (inlineCa) {
-    return inlineCa.replace(/\\n/g, '\n');
+    const normalized = normalizePemCa(inlineCa);
+    if (normalized) return normalized;
+    if (fs.existsSync(inlineCa)) {
+      try {
+        return normalizePemCa(fs.readFileSync(inlineCa, 'utf8'));
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
   }
   const certPath = sanitizeEnvValue(process.env.PGSSLROOTCERT);
   if (certPath && fs.existsSync(certPath)) {
     try {
-      return fs.readFileSync(certPath, 'utf8');
+      return normalizePemCa(fs.readFileSync(certPath, 'utf8'));
     } catch {
       return undefined;
     }
@@ -115,11 +133,15 @@ function loadOptionalCaCert(): string | undefined {
   return undefined;
 }
 
+function buildCaBundle(ca: string): string[] {
+  return [...tls.rootCertificates, ca];
+}
+
 function buildSslConfig(
   host: string,
   sslMode?: string,
-): { isLocalHost: boolean; ssl: false | { rejectUnauthorized: boolean; ca?: string } } {
-  const normalizedHost = host.trim().toLowerCase();
+): { isLocalHost: boolean; ssl: false | { rejectUnauthorized: boolean; ca?: string | string[] } } {
+  const normalizedHost = host.trim().toLowerCase().replace(/\.+$/, '');
   const isLocalHost =
     normalizedHost === 'localhost' ||
     normalizedHost === '127.0.0.1' ||
@@ -140,27 +162,39 @@ function buildSslConfig(
   }
 
   const ca = loadOptionalCaCert();
+  const caOption = ca ? { ca: buildCaBundle(ca) } : {};
   if (mode === 'no-verify') {
-    return { isLocalHost, ssl: { rejectUnauthorized: false, ...(ca ? { ca } : {}) } };
+    return { isLocalHost, ssl: { rejectUnauthorized: false, ...caOption } };
   }
 
   if (mode === 'verify-full' || mode === 'verify-ca') {
-    return { isLocalHost, ssl: { rejectUnauthorized: true, ...(ca ? { ca } : {}) } };
+    return { isLocalHost, ssl: { rejectUnauthorized: true, ...caOption } };
+  }
+
+  if (Boolean(ca)) {
+    return { isLocalHost, ssl: { rejectUnauthorized: true, ...caOption } };
   }
 
   const explicitVerify = sanitizeEnvValue(process.env.DATABASE_SSL_REJECT_UNAUTHORIZED).toLowerCase();
-  if (explicitVerify === 'true' || Boolean(ca)) {
-    return { isLocalHost, ssl: { rejectUnauthorized: true, ...(ca ? { ca } : {}) } };
-  }
   if (explicitVerify === 'false') {
     return { isLocalHost, ssl: { rejectUnauthorized: false } };
   }
 
-  // Supabase Session/Transaction Poolers present an intermediate CA not always bundled in minimal containers.
-  // Encrypt TLS while advising operators to provide DATABASE_CA_CERT + sslmode=verify-full for full pinning.
+  // Node's bundled root CAs do not include Supabase's pooler CA chain. Without DATABASE_CA_CERT
+  // or explicit sslmode=verify-full/verify-ca, keep TLS encrypted without failing every query on
+  // SELF_SIGNED_CERT_IN_CHAIN (even if DATABASE_SSL_REJECT_UNAUTHORIZED=true was copied from .env.example).
   const isSupabasePooler =
     normalizedHost.endsWith('.supabase.com') || normalizedHost.endsWith('.supabase.co');
   if (isSupabasePooler) {
+    return { isLocalHost, ssl: { rejectUnauthorized: false } };
+  }
+
+  if (explicitVerify === 'true') {
+    return { isLocalHost, ssl: { rejectUnauthorized: true } };
+  }
+
+  // Standard PostgreSQL libpq semantics: sslmode=require encrypts TLS without CA pinning when no CA cert is provided.
+  if (mode === 'require') {
     return { isLocalHost, ssl: { rejectUnauthorized: false } };
   }
 

@@ -7,6 +7,7 @@ interface ImageUploadFieldProps {
   onChange: (value: string | null) => void;
   required?: boolean;
   shape?: 'circle' | 'square';
+  fit?: 'cover' | 'contain';
   helperText?: string;
   maxDimension?: number;
 }
@@ -60,6 +61,7 @@ export const ImageUploadField: React.FC<ImageUploadFieldProps> = ({
   onChange,
   required = false,
   shape = 'circle',
+  fit = 'cover',
   helperText = 'PNG, JPG, or WEBP (auto-resized for fast saving)',
   maxDimension = 300,
 }) => {
@@ -103,7 +105,11 @@ export const ImageUploadField: React.FC<ImageUploadFieldProps> = ({
           className={`flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden border border-slate-200 bg-white ${shapeClass}`}
         >
           {value ? (
-            <img src={value} alt={label} className="h-full w-full object-cover" />
+            <img
+              src={value}
+              alt={label}
+              className={`h-full w-full ${fit === 'contain' ? 'object-contain p-1' : 'object-cover'}`}
+            />
           ) : (
             <ImagePlus className="h-6 w-6 text-slate-400" />
           )}

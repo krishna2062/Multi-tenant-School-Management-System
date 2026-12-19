@@ -775,12 +775,20 @@ export function ExamRoutinePage() {
       examsService.listExaminations(),
       academicsService.listClasses(),
       academicsService.listSubjects(),
-    ]).then(([exList, clsList, subList]) => {
-      setExams(exList);
-      setClasses(clsList);
-      setSubjects(subList);
-    });
-  }, []);
+    ])
+      .then(([exList, clsList, subList]) => {
+        setExams(exList);
+        setClasses(clsList);
+        setSubjects(subList);
+      })
+      .catch((err) => {
+        pushToast({
+          variant: 'error',
+          title: 'Failed to Load Filters',
+          description: (err as { message?: string })?.message || 'Could not load exams, classes, or subjects.',
+        });
+      });
+  }, [pushToast]);
 
   const loadRoutines = useCallback(async () => {
     setLoading(true);
@@ -1805,13 +1813,19 @@ export function ExamResultsPage() {
   const [bulkPrintOpen, setBulkPrintOpen] = useState(false);
 
   useEffect(() => {
-    void Promise.all([examsService.listExaminations(), academicsService.listClasses()]).then(
-      ([exList, clsList]) => {
+    void Promise.all([examsService.listExaminations(), academicsService.listClasses()])
+      .then(([exList, clsList]) => {
         setExams(exList);
         setClasses(clsList);
-      },
-    );
-  }, []);
+      })
+      .catch((err) => {
+        pushToast({
+          variant: 'error',
+          title: 'Failed to Load Filters',
+          description: (err as { message?: string })?.message || 'Could not load exams or classes.',
+        });
+      });
+  }, [pushToast]);
 
   const loadResults = useCallback(async () => {
     setLoading(true);

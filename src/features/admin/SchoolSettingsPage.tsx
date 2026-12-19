@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -38,6 +38,7 @@ export function SchoolSettingsPage() {
   const {
     register,
     handleSubmit,
+    reset,
     formState: { errors, isSubmitting },
   } = useForm<SettingsValues>({
     resolver: zodResolver(settingsSchema),
@@ -60,11 +61,73 @@ export function SchoolSettingsPage() {
     },
   });
 
+  const lastSyncedRef = useRef<string>('');
+
+  useEffect(() => {
+    const sig = JSON.stringify({
+      id: schoolSettings.id,
+      schoolName: schoolSettings.schoolName,
+      portalTitle: schoolSettings.portalTitle,
+      tagline: schoolSettings.tagline,
+      panNo: schoolSettings.panNo ?? '',
+      billPrefix: schoolSettings.billPrefix ?? 'BILL',
+      billFormat: schoolSettings.billFormat ?? 'standard',
+      resultFormat: schoolSettings.resultFormat ?? 'standard',
+      resultHeaderNote: schoolSettings.resultHeaderNote ?? '',
+      principalName: schoolSettings.principalName ?? '',
+      address: schoolSettings.address,
+      phone: schoolSettings.phone,
+      email: schoolSettings.email,
+      currencyCode: schoolSettings.currencyCode,
+      dateCalendarMode: schoolSettings.dateCalendarMode,
+      activeSessionName: schoolSettings.activeSessionName,
+      logoUrl: schoolSettings.logoUrl ?? null,
+    });
+    if (sig === lastSyncedRef.current) return;
+    lastSyncedRef.current = sig;
+    setLogoUrl(schoolSettings.logoUrl ?? null);
+    reset({
+      schoolName: schoolSettings.schoolName,
+      portalTitle: schoolSettings.portalTitle,
+      tagline: schoolSettings.tagline,
+      panNo: schoolSettings.panNo ?? '',
+      billPrefix: schoolSettings.billPrefix ?? 'BILL',
+      billFormat: schoolSettings.billFormat ?? 'standard',
+      resultFormat: schoolSettings.resultFormat ?? 'standard',
+      resultHeaderNote: schoolSettings.resultHeaderNote ?? '',
+      principalName: schoolSettings.principalName ?? '',
+      address: schoolSettings.address,
+      phone: schoolSettings.phone,
+      email: schoolSettings.email,
+      currencyCode: schoolSettings.currencyCode,
+      dateCalendarMode: schoolSettings.dateCalendarMode,
+      activeSessionName: schoolSettings.activeSessionName,
+    });
+  }, [schoolSettings, reset]);
+
   const onSave = async (values: SettingsValues) => {
     try {
       const updated = await schoolService.updateSchoolSettings({
         ...values,
         logoUrl,
+      });
+      setLogoUrl(updated.logoUrl ?? null);
+      reset({
+        schoolName: updated.schoolName,
+        portalTitle: updated.portalTitle,
+        tagline: updated.tagline,
+        panNo: updated.panNo ?? '',
+        billPrefix: updated.billPrefix ?? 'BILL',
+        billFormat: updated.billFormat ?? 'standard',
+        resultFormat: updated.resultFormat ?? 'standard',
+        resultHeaderNote: updated.resultHeaderNote ?? '',
+        principalName: updated.principalName ?? '',
+        address: updated.address,
+        phone: updated.phone,
+        email: updated.email,
+        currencyCode: updated.currencyCode,
+        dateCalendarMode: updated.dateCalendarMode,
+        activeSessionName: updated.activeSessionName,
       });
       updateLocalSchoolSettings(updated);
       pushToast({
@@ -105,7 +168,8 @@ export function SchoolSettingsPage() {
           value={logoUrl}
           onChange={setLogoUrl}
           shape="square"
-          helperText="Displayed in the sidebar, login header, printable bills, and report cards."
+          fit="contain"
+          helperText="Displayed in the sidebar, header/profile, login screen, printable bills, and report cards."
         />
 
         <div className="grid gap-4 sm:grid-cols-2">

@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from 'react';
-import { Navigate, Outlet } from 'react-router-dom';
-import { Eye, EyeOff, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Eye, EyeOff, KeyRound, LogOut, RefreshCw, ShieldCheck } from 'lucide-react';
 import { ROLE_PORTALS } from '../../lib/rbac';
+import { saveLastRoute, savePendingReturnPath } from '../../lib/routeMemory';
 import { setAccessToken } from '../../lib/axiosClient';
 import { authService } from '../../services/authService';
 import type { RoleCode } from '../../types/auth';
@@ -185,7 +186,21 @@ function ForcedPasswordChangeGate() {
 }
 
 export function ProtectedRoute({ allowedRoles }: { allowedRoles: RoleCode[] }) {
-  const { user, isAuthenticated, isInitializing } = useAuth();
+  const { user, isAuthenticated, isInitializing, sessionError, retrySessionRestore } = useAuth();
+  const location = useLocation();
+  const fullPath = `${location.pathname}${location.search}${location.hash}`;
+
+  useEffect(() => {
+    if (isAuthenticated && user && allowedRoles.includes(user.role)) {
+      saveLastRoute(user.role, fullPath);
+    }
+  }, [isAuthenticated, user, allowedRoles, fullPath]);
+
+  useEffect(() => {
+    if (!isInitializing && !sessionError && (!isAuthenticated || !user)) {
+      savePendingReturnPath(fullPath);
+    }
+  }, [isInitializing, sessionError, isAuthenticated, user, fullPath]);
 
   if (isInitializing && !user) {
     return (
@@ -195,8 +210,33 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: RoleCode[] }) {
     );
   }
 
+  if (sessionError && !user) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-[#f1f5f9] p-4">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xl sm:p-8">
+          <h1 className="text-base font-semibold text-slate-900">Connection Interrupted</h1>
+          <p className="mt-2 text-xs leading-relaxed text-slate-600">{sessionError}</p>
+          <p className="mt-2 text-[11px] text-slate-500">
+            Your current page is saved. Retry to continue right where you left off.
+          </p>
+          <div className="mt-5 flex items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void retrySessionRestore()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0a3b54] px-4 py-2 text-xs font-semibold text-white hover:bg-[#082f44]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry Session
+            </button>
+            <NavigateToLoginLink fullPath={fullPath} />
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   if (!isAuthenticated || !user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ from: fullPath }} />;
   }
 
   if (user.mustChangePassword) {
@@ -208,4 +248,23 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: RoleCode[] }) {
   }
 
   return <Outlet />;
+}
+
+function NavigateToLoginLink({ fullPath }: { fullPath: string }) {
+  const [goLogin, setGoLogin] = useState(false);
+  if (goLogin) {
+    return <Navigate to="/login" replace state={{ from: fullPath }} />;
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        savePendingReturnPath(fullPath);
+        setGoLogin(true);
+      }}
+      className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+    >
+      Go to Login
+    </button>
+  );
 }

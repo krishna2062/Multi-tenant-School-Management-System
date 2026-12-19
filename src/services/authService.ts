@@ -1,4 +1,4 @@
-import { axiosClient } from '../lib/axiosClient';
+import { axiosClient, refreshSessionOnce } from '../lib/axiosClient';
 import type { AuthResponseDto, LoginRequestDto, UserProfile } from '../types/auth';
 
 export const authService = {
@@ -8,8 +8,7 @@ export const authService = {
   },
 
   async refresh(): Promise<AuthResponseDto> {
-    const res = await axiosClient.post<AuthResponseDto>('/auth/refresh');
-    return res.data;
+    return refreshSessionOnce<AuthResponseDto>();
   },
 
   async logout(): Promise<void> {

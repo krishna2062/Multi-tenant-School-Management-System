@@ -16,6 +16,7 @@ import {
   validateImageDataUrl,
 } from '../server/security.ts';
 import { ROLE_PERMISSIONS as FRONTEND_PERMISSIONS } from '../src/lib/rbac.ts';
+import { isSafeRoleRoute } from '../src/lib/routeMemory.ts';
 import { adToBs, formatBsDate } from '../src/lib/nepaliDate.ts';
 
 describe('Config & TLS Security', () => {
@@ -50,6 +51,8 @@ describe('Config & TLS Security', () => {
     assert.deepEqual(strict?.ssl, { rejectUnauthorized: true });
     const defaultSupa = parsePostgresConfig('postgresql://u:p@aws-0-ap-south-1.pooler.supabase.com:6543/postgres');
     assert.deepEqual(defaultSupa?.ssl, { rejectUnauthorized: false });
+    const requireMode = parsePostgresConfig('postgresql://u:p@pooler.example.com:6543/postgres?sslmode=require');
+    assert.deepEqual(requireMode?.ssl, { rejectUnauthorized: false });
   });
 
   it('parses unencoded special characters in DB passwords safely', () => {
@@ -129,6 +132,36 @@ describe('CSRF, Rate Limit & JWT Security', () => {
     assert.doesNotThrow(() =>
       assertSafeCsrfOnCookieMutation(makeReq({ host: 'app.example', 'x-requested-with': 'XMLHttpRequest' })),
     );
+    assert.doesNotThrow(() =>
+      assertSafeCsrfOnCookieMutation(
+        makeReq({
+          origin: 'https://preview.example',
+          host: '127.0.0.1:3000',
+          'x-forwarded-host': 'preview.example, internal.proxy',
+          'x-requested-with': 'XMLHttpRequest',
+        }),
+      ),
+    );
+    assert.throws(() =>
+      assertSafeCsrfOnCookieMutation(
+        makeReq({
+          origin: 'https://evil.preview.example',
+          host: '127.0.0.1:3000',
+          'x-forwarded-host': 'preview.example',
+        }),
+      ),
+    );
+  });
+
+  it('validates role-scoped return routes and blocks open redirects', () => {
+    assert.equal(isSafeRoleRoute('/admin/students?tab=add', 'admin'), true);
+    assert.equal(isSafeRoleRoute('/exam/results', 'exam_section'), true);
+    assert.equal(isSafeRoleRoute('/teacher/marks', 'admin'), false);
+    assert.equal(isSafeRoleRoute('/login', 'admin'), false);
+    assert.equal(isSafeRoleRoute('/', 'admin'), false);
+    assert.equal(isSafeRoleRoute('//evil.example/admin/dashboard', 'admin'), false);
+    assert.equal(isSafeRoleRoute('https://evil.example/admin/dashboard', 'admin'), false);
+    assert.equal(isSafeRoleRoute('/admin\\evil', 'admin'), false);
   });
 
   it('enforces sliding-window rate limits cleanly', () => {

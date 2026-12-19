@@ -6,12 +6,18 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   registerUnauthorizedHandler,
   setAccessToken,
 } from '../../lib/axiosClient';
 import { ROLE_PORTALS } from '../../lib/rbac';
+import {
+  clearLastRoutes,
+  consumePendingReturnPath,
+  isSafeRoleRoute,
+  savePendingReturnPath,
+} from '../../lib/routeMemory';
 import { DEFAULT_SCHOOL_SETTINGS } from '../../lib/schoolSettings';
 import { authService } from '../../services/authService';
 import { schoolService } from '../../services/schoolService';
@@ -26,7 +32,9 @@ interface AuthContextValue {
   schoolSettings: SchoolSettingsDto;
   isAuthenticated: boolean;
   isInitializing: boolean;
-  login: (payload: LoginRequestDto) => Promise<void>;
+  sessionError: string | null;
+  retrySessionRestore: () => Promise<void>;
+  login: (payload: LoginRequestDto, redirectTo?: string | null) => Promise<void>;
   logout: () => Promise<void>;
   updateUser: (next: UserProfile) => void;
   updateLocalSchoolSettings: (next: SchoolSettingsDto) => void;
@@ -36,43 +44,96 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 const SESSION_HINT_KEY = 'dad_has_session';
 
+function readSessionHint(): boolean {
+  try {
+    return window.localStorage.getItem(SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeSessionHint(active: boolean): void {
+  try {
+    if (active) {
+      window.localStorage.setItem(SESSION_HINT_KEY, '1');
+    } else {
+      window.localStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+function isProtectedPath(pathname: string): boolean {
+  return pathname !== '/login';
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [schoolSettings, setSchoolSettings] = useState<SchoolSettingsDto>(
     DEFAULT_SCHOOL_SETTINGS,
   );
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [isInitializing, setIsInitializing] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem(SESSION_HINT_KEY) === '1';
-    } catch {
-      return false;
-    }
+    const initialPath = typeof window !== 'undefined' ? window.location.pathname : '/login';
+    return readSessionHint() || isProtectedPath(initialPath);
   });
 
   const handleForceLogout = useCallback(() => {
-    try {
-      window.localStorage.removeItem(SESSION_HINT_KEY);
-    } catch {
-      // Ignore storage failures
+    const currentFullPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (window.location.pathname !== '/login') {
+      savePendingReturnPath(currentFullPath);
     }
+    writeSessionHint(false);
     setAccessToken(null);
     setUser(null);
-    navigate('/login', { replace: true });
+    setSessionError(null);
+    navigate('/login', {
+      replace: true,
+      state:
+        window.location.pathname !== '/login'
+          ? { from: currentFullPath }
+          : undefined,
+    });
   }, [navigate]);
 
   useEffect(() => {
     registerUnauthorizedHandler(handleForceLogout);
   }, [handleForceLogout]);
 
-  useEffect(() => {
-    let hasHint = false;
+  const restoreSession = useCallback(async () => {
+    setIsInitializing(true);
+    setSessionError(null);
     try {
-      hasHint = window.localStorage.getItem(SESSION_HINT_KEY) === '1';
-    } catch {
-      hasHint = false;
+      const res = await authService.refresh();
+      writeSessionHint(true);
+      setAccessToken(res.accessToken);
+      setUser(res.user);
+      setSessionError(null);
+    } catch (err) {
+      const status = (err as { status?: number })?.status ?? 0;
+      if (status === 401 || status === 403) {
+        writeSessionHint(false);
+        setAccessToken(null);
+        setUser(null);
+        setSessionError(null);
+      } else {
+        // Keep session hint and current URL intact during transient server/network issues.
+        setSessionError(
+          (err as { message?: string })?.message ||
+            'Unable to verify your session right now. Please retry.',
+        );
+      }
+    } finally {
+      setIsInitializing(false);
     }
-    if (!hasHint) {
+  }, []);
+
+  useEffect(() => {
+    const shouldCheck = readSessionHint() || isProtectedPath(location.pathname);
+    if (!shouldCheck) {
       setIsInitializing(false);
       return;
     }
@@ -82,18 +143,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .refresh()
       .then((res) => {
         if (!active) return;
+        writeSessionHint(true);
         setAccessToken(res.accessToken);
         setUser(res.user);
+        setSessionError(null);
       })
-      .catch(() => {
-        try {
-          window.localStorage.removeItem(SESSION_HINT_KEY);
-        } catch {
-          // Ignore storage failures
-        }
-        if (active) {
+      .catch((err) => {
+        if (!active) return;
+        const status = (err as { status?: number })?.status ?? 0;
+        if (status === 401 || status === 403) {
+          writeSessionHint(false);
           setAccessToken(null);
           setUser(null);
+          setSessionError(null);
+        } else {
+          setSessionError(
+            (err as { message?: string })?.message ||
+              'Unable to verify your session right now. Please retry.',
+          );
         }
       })
       .finally(() => {
@@ -103,6 +170,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
+    // Run session bootstrap once on initial mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -125,18 +194,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user?.id, user?.schoolId]);
 
   const login = useCallback(
-    async (payload: LoginRequestDto) => {
+    async (payload: LoginRequestDto, redirectTo?: string | null) => {
       setIsInitializing(true);
+      setSessionError(null);
       try {
         const res = await authService.login(payload);
-        try {
-          window.localStorage.setItem(SESSION_HINT_KEY, '1');
-        } catch {
-          // Ignore storage failures
-        }
+        writeSessionHint(true);
         setAccessToken(res.accessToken);
         setUser(res.user);
-        navigate(ROLE_PORTALS[res.user.role].homePath, { replace: true });
+        const pendingPath = consumePendingReturnPath();
+        const candidate = redirectTo ?? pendingPath;
+        const nextPath = isSafeRoleRoute(candidate, res.user.role)
+          ? candidate
+          : ROLE_PORTALS[res.user.role].homePath;
+        navigate(nextPath, { replace: true });
       } finally {
         setIsInitializing(false);
       }
@@ -150,13 +221,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // Always clear client session state on sign-out.
     }
-    try {
-      window.localStorage.removeItem(SESSION_HINT_KEY);
-    } catch {
-      // Ignore storage failures
-    }
+    writeSessionHint(false);
+    clearLastRoutes();
     setAccessToken(null);
     setUser(null);
+    setSessionError(null);
     navigate('/login', { replace: true });
   }, [navigate]);
 
@@ -175,6 +244,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         schoolSettings,
         isAuthenticated: Boolean(user),
         isInitializing,
+        sessionError,
+        retrySessionRestore: restoreSession,
         login,
         logout,
         updateUser,

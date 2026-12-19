@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { ALLOWED_ORIGINS, IS_PRODUCTION, TRUST_PROXY_HOPS } from './config.ts';
+import { ALLOWED_ORIGINS, IS_PRODUCTION, PG_CONFIG, TRUST_PROXY_HOPS } from './config.ts';
 import { DbConfigError, ensureBootstrapped, queryOne } from './db.ts';
 import {
   academicsRouter,
@@ -266,7 +266,14 @@ export function createApiApp(): express.Express {
       pgCode === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
       pgCode === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'
     ) {
-      logEvent('error', 'db_tls_error', { requestId, pgCode });
+      const sslMode = PG_CONFIG?.ssl
+        ? PG_CONFIG.ssl.rejectUnauthorized
+          ? PG_CONFIG.ssl.ca
+            ? 'verify-with-ca'
+            : 'verify-system-ca'
+          : 'encrypted-no-verify'
+        : 'disabled';
+      logEvent('error', 'db_tls_error', { requestId, pgCode, sslMode });
       res.status(503).json({
         code: 'DB_TLS_ERROR',
         message: 'Database TLS certificate verification failed. Configure DATABASE_CA_CERT for strict verification.',

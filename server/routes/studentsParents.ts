@@ -937,14 +937,14 @@ studentsRouter.get(
     }>(
       `SELECT ex."Id" AS "ExaminationId", ex."Name" AS "ExaminationName", ex."ExamType", ex."StartDate",
               SUM(CASE WHEN m."IsAbsent" THEN 0 ELSE m."MarksObtained" END)::text AS "TotalObtained",
-              SUM(COALESCE(cs."FullMarks", es."MaxMarks", sub."FullMarks", 100))::text AS "MaxTotal",
-              BOOL_OR(m."IsAbsent" OR m."MarksObtained" < COALESCE(cs."PassMarks", es."PassMarks", sub."PassMarks", 40)) AS "AnyFailed"
+              SUM(COALESCE(es."MaxMarks", cs."FullMarks", sub."FullMarks", 100))::text AS "MaxTotal",
+              BOOL_OR(m."IsAbsent" OR m."MarksObtained" < COALESCE(es."PassMarks", cs."PassMarks", sub."PassMarks", 40)) AS "AnyFailed"
          FROM exam_marks m
-         JOIN examinations ex ON ex."Id" = m."ExaminationId"
-         JOIN subjects sub ON sub."Id" = m."SubjectId"
-         LEFT JOIN exam_subjects es ON es."ExaminationId" = m."ExaminationId" AND es."ClassRoomId" = $3 AND es."SubjectId" = m."SubjectId"
-         LEFT JOIN class_subjects cs ON cs."ClassRoomId" = $3 AND cs."SubjectId" = m."SubjectId"
-        WHERE m."StudentId" = $1 AND m."SchoolId" = $2 AND m."IsPublished" = true
+         JOIN exam_subjects es ON es."Id" = m."ExamSubjectId"
+         JOIN examinations ex ON ex."Id" = es."ExaminationId"
+         JOIN subjects sub ON sub."Id" = es."SubjectId"
+         LEFT JOIN class_subjects cs ON cs."SchoolId" = $2 AND cs."ClassRoomId" = $3 AND cs."SubjectId" = es."SubjectId"
+        WHERE m."StudentId" = $1 AND m."SchoolId" = $2 AND COALESCE(m."IsPublished", false) = true
         GROUP BY ex."Id", ex."Name", ex."ExamType", ex."StartDate"
         ORDER BY ex."StartDate" DESC`,
       [studentId, schoolId, stu.ClassRoomId],
@@ -1009,16 +1009,16 @@ studentsRouter.get(
               ru."FullName" AS "RequesterFullName", ru."Role" AS "RequesterRole",
               COALESCE(
                 NULLIF(ru."PhotoUrl", ''),
-                (SELECT e1."PhotoUrl" FROM employees e1 WHERE e1."UserId" = ru."Id" LIMIT 1),
-                (SELECT s1."PhotoUrl" FROM students s1 WHERE s1."UserId" = ru."Id" LIMIT 1),
-                (SELECT p1."PhotoUrl" FROM parents p1 WHERE p1."UserId" = ru."Id" LIMIT 1)
+                (SELECT e1."PhotoUrl" FROM employees e1 WHERE e1."UserId" = ru."Id" AND NULLIF(e1."PhotoUrl", '') IS NOT NULL LIMIT 1),
+                (SELECT s1."PhotoUrl" FROM students s1 WHERE s1."UserId" = ru."Id" AND NULLIF(s1."PhotoUrl", '') IS NOT NULL LIMIT 1),
+                (SELECT p1."PhotoUrl" FROM parents p1 WHERE p1."UserId" = ru."Id" AND NULLIF(p1."PhotoUrl", '') IS NOT NULL LIMIT 1)
               ) AS "RequesterPhotoUrl",
               l."Scope", l."StudentId", l."LeaveType", l."FromDate", l."ToDate",
               l."Reason", l."Status", l."ReviewedByUserId",
               rev."FullName" AS "ReviewedByName", rev."Role" AS "ReviewedByRole",
               COALESCE(
                 NULLIF(rev."PhotoUrl", ''),
-                (SELECT e2."PhotoUrl" FROM employees e2 WHERE e2."UserId" = rev."Id" LIMIT 1)
+                (SELECT e2."PhotoUrl" FROM employees e2 WHERE e2."UserId" = rev."Id" AND NULLIF(e2."PhotoUrl", '') IS NOT NULL LIMIT 1)
               ) AS "ReviewedByPhotoUrl",
               l."ReviewRemarks", l."ReviewedAtUtc", l."CreatedAtUtc"
          FROM leave_requests l

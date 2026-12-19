@@ -2833,15 +2833,14 @@ examinationsRouter.put(
             await query(
               `INSERT INTO exam_subjects (
                 "Id", "SchoolId", "ExaminationId", "ClassRoomId", "SubjectId",
-                "ExamDate", "MaxMarks", "PassMarks", "CreatedAtUtc"
-              ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9)`,
+                "MaxMarks", "PassMarks", "CreatedAtUtc"
+              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
               [
                 newEsId,
                 schoolId,
                 examinationId,
                 classId,
                 subjectId,
-                toDateStr(exam.StartDate),
                 maxMarks,
                 passMarks,
                 now,

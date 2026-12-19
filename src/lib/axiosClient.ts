@@ -47,8 +47,7 @@ const API_BASE_URL = resolveApiBaseUrl();
 
 let inMemoryAccessToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
-let isRefreshing = false;
-let refreshWaitQueue: Array<(token: string | null) => void> = [];
+let inFlightRefreshPromise: Promise<{ accessToken: string; expiresAt: string; user: unknown }> | null = null;
 
 export function setAccessToken(token: string | null) {
   inMemoryAccessToken = token;
@@ -71,6 +70,23 @@ export const axiosClient = axios.create({
     'X-Requested-With': 'XMLHttpRequest',
   },
 });
+
+export function refreshSessionOnce<T = { accessToken: string; expiresAt: string; user: unknown }>(): Promise<T> {
+  if (!inFlightRefreshPromise) {
+    inFlightRefreshPromise = axiosClient
+      .post<{ accessToken: string; expiresAt: string; user: unknown }>('/auth/refresh')
+      .then((res) => {
+        if (res.data?.accessToken) {
+          setAccessToken(res.data.accessToken);
+        }
+        return res.data;
+      })
+      .finally(() => {
+        inFlightRefreshPromise = null;
+      });
+  }
+  return inFlightRefreshPromise as Promise<T>;
+}
 
 axiosClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   if (inMemoryAccessToken && config.headers) {
@@ -95,41 +111,21 @@ axiosClient.interceptors.response.use(
       !originalConfig.url?.includes('/auth/login') &&
       !originalConfig.url?.includes('/auth/refresh')
     ) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          refreshWaitQueue.push((token) => {
-            if (!token) {
-              reject(normalizeApiError(error));
-              return;
-            }
-            if (originalConfig.headers) {
-              originalConfig.headers.Authorization = `Bearer ${token}`;
-            }
-            resolve(axiosClient(originalConfig));
-          });
-        });
-      }
-
       originalConfig._retry = true;
-      isRefreshing = true;
-
       try {
-        const refreshRes = await axiosClient.post<{ accessToken: string }>('/auth/refresh');
-        const nextToken = refreshRes.data.accessToken;
-        setAccessToken(nextToken);
-        refreshWaitQueue.forEach((cb) => cb(nextToken));
-        refreshWaitQueue = [];
+        const refreshed = await refreshSessionOnce<{ accessToken: string }>();
+        const nextToken = refreshed.accessToken;
         if (originalConfig.headers) {
           originalConfig.headers.Authorization = `Bearer ${nextToken}`;
         }
         return axiosClient(originalConfig);
-      } catch {
-        setAccessToken(null);
-        refreshWaitQueue.forEach((cb) => cb(null));
-        refreshWaitQueue = [];
-        onUnauthorizedCallback?.();
-      } finally {
-        isRefreshing = false;
+      } catch (refreshErr) {
+        const normalized = normalizeApiError(refreshErr);
+        if (normalized.status === 401 || normalized.status === 403) {
+          setAccessToken(null);
+          onUnauthorizedCallback?.();
+        }
+        return Promise.reject(normalized);
       }
     }
 

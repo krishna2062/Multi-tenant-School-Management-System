@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { AlertTriangle, Eye, EyeOff, HelpCircle, Lock, User, X } from 'lucide-react';
 import { ROLE_PORTALS } from '../../lib/rbac';
+import { getLastRoute, isSafeRoleRoute, peekPendingReturnPath } from '../../lib/routeMemory';
 import { useAuth } from './AuthContext';
 import classroomSlide from '../../assets/images/campus_slider_classroom_1797508768721.jpg';
 import administrationSlide from '../../assets/images/campus_slider_administration_1797508765170.jpg';
@@ -35,6 +36,9 @@ const SLIDES = [
 
 export function LoginPage() {
   const { schoolSettings, login, user, isAuthenticated } = useAuth();
+  const location = useLocation();
+  const fromPath =
+    (location.state as { from?: string } | null)?.from ?? peekPendingReturnPath();
   const [currentSlide, setCurrentSlide] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
   const [showForgotHelp, setShowForgotHelp] = useState(false);
@@ -63,7 +67,7 @@ export function LoginPage() {
   const onSubmit = async (values: LoginFormValues) => {
     setServerError(null);
     try {
-      await login(values);
+      await login(values, fromPath);
     } catch (err) {
       const message =
         (err as { message?: string })?.message ||
@@ -73,7 +77,10 @@ export function LoginPage() {
   };
 
   if (isAuthenticated && user) {
-    return <Navigate to={ROLE_PORTALS[user.role].homePath} replace />;
+    const target = isSafeRoleRoute(fromPath, user.role)
+      ? fromPath
+      : getLastRoute(user.role) || ROLE_PORTALS[user.role].homePath;
+    return <Navigate to={target} replace />;
   }
 
   return (

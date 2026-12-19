@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -30,7 +31,7 @@ const passwordSchema = z
 type PasswordFormValues = z.infer<typeof passwordSchema>;
 
 export function ProfileSettingsPage() {
-  const { user, updateUser } = useAuth();
+  const { user, schoolSettings, updateUser } = useAuth();
   const { toasts, pushToast, dismissToast } = useToastState();
   const [photoDraft, setPhotoDraft] = useState<string | null>(user?.avatarUrl ?? null);
   const [savingPhoto, setSavingPhoto] = useState(false);
@@ -125,7 +126,15 @@ export function ProfileSettingsPage() {
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-6">
           <div className="flex flex-wrap items-center gap-4 border-b border-slate-100 pb-4">
-            <Avatar src={user.avatarUrl} name={user.fullName} size="xl" />
+            <Avatar
+              src={
+                user.avatarUrl ||
+                (user.role === 'admin' ? schoolSettings.logoUrl : undefined)
+              }
+              name={user.fullName}
+              size="xl"
+              fit={user.avatarUrl ? 'cover' : 'contain'}
+            />
             <div className="min-w-0 flex-1">
               <h2 className="text-base font-semibold text-slate-900">
                 {user.fullName}
@@ -133,6 +142,11 @@ export function ProfileSettingsPage() {
               <p className="text-xs text-slate-500">
                 {portal.label} · @{user.username}
               </p>
+              {user.role === 'admin' && !user.avatarUrl && schoolSettings.logoUrl && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Showing school logo until you upload a personal profile photo.
+                </p>
+              )}
             </div>
           </div>
 
@@ -176,10 +190,29 @@ export function ProfileSettingsPage() {
             </div>
             <div>
               <dt className="text-xs font-medium text-slate-500">School Tenant</dt>
-              <dd className="mt-1 font-medium text-slate-900">
-                {user.role === 'superadmin'
-                  ? 'Platform-Wide (All Schools)'
-                  : user.schoolName || 'Assigned School'}
+              <dd className="mt-1 flex items-center gap-2.5 font-medium text-slate-900">
+                {user.role !== 'superadmin' && schoolSettings.logoUrl && (
+                  <img
+                    src={schoolSettings.logoUrl}
+                    alt={schoolSettings.schoolName || user.schoolName || 'School logo'}
+                    className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+                  />
+                )}
+                <div className="min-w-0">
+                  <div className="truncate">
+                    {user.role === 'superadmin'
+                      ? 'Platform-Wide (All Schools)'
+                      : schoolSettings.schoolName || user.schoolName || 'Assigned School'}
+                  </div>
+                  {user.role === 'admin' && (
+                    <Link
+                      to="/admin/settings"
+                      className="text-[11px] font-medium text-[#3b82f6] hover:underline"
+                    >
+                      Manage School Logo & Settings
+                    </Link>
+                  )}
+                </div>
               </dd>
             </div>
             <div>
