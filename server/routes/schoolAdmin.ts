@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { query, queryOne, withTransaction } from '../db.ts';
 import {
+  assertPasswordPolicy,
   assertUuid,
+  assertValidUsername,
   asyncHandler,
   type AuthenticatedRequest,
   type DbUserJoinedRow,
@@ -13,6 +15,7 @@ import {
   requireAuth,
   requireRoles,
   requireSchoolId,
+  revokeAllUserRefreshTokens,
   validateImageDataUrl,
   writeAuditLog,
 } from '../security.ts';
@@ -110,15 +113,15 @@ usersRouter.post(
       throw new HttpError(404, 'School tenant not found.', 'NOT_FOUND');
     }
 
-    const username = String(body.username ?? '').trim();
+    const username = assertValidUsername(String(body.username ?? ''));
     const email = String(body.email ?? '').trim();
     const fullName = String(body.fullName ?? '').trim();
     const phone = body.phone ? String(body.phone).trim() : null;
-    const password = String(body.password ?? '');
+    const password = assertPasswordPolicy(String(body.password ?? ''), 8);
     const mustChangePassword = body.mustChangePassword !== undefined ? Boolean(body.mustChangePassword) : true;
     const linkedEntityId = body.linkedEntityId ? String(body.linkedEntityId).trim() : null;
 
-    if (!username || !password || !fullName) {
+    if (!fullName) {
       throw new HttpError(400, 'Full name, username, and password are required.', 'VALIDATION_ERROR');
     }
 
@@ -262,7 +265,7 @@ usersRouter.put(
       );
     }
 
-    const username = String(body.username ?? '').trim();
+    const username = assertValidUsername(String(body.username ?? ''));
     const email = String(body.email ?? '').trim();
     const fullName = String(body.fullName ?? '').trim();
     const phone = body.phone ? String(body.phone).trim() : null;
@@ -361,6 +364,7 @@ usersRouter.delete(
         },
         client,
       );
+      await revokeAllUserRefreshTokens(userId, client);
       await query(
         'DELETE FROM app_users WHERE "Id" = $1 AND "SchoolId" = $2',
         [userId, schoolId],
@@ -377,12 +381,8 @@ usersRouter.patch(
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const userId = assertUuid(req.params.userId, 'userId');
-    const newPassword = String(req.body?.newPassword ?? '');
+    const newPassword = assertPasswordPolicy(String(req.body?.newPassword ?? ''), 8);
     const mustChangePassword = Boolean(req.body?.mustChangePassword);
-
-    if (newPassword.trim().length < 8) {
-      throw new HttpError(400, 'Password must be at least 8 characters.', 'WEAK_PASSWORD');
-    }
 
     const existing = await queryOne<{
       Id: string;
@@ -417,6 +417,7 @@ usersRouter.patch(
         [nextHash, mustChangePassword, new Date(), userId, schoolId],
         client,
       );
+      await revokeAllUserRefreshTokens(userId, client);
       await writeAuditLog(
         {
           actorUserId: actor.userId,
@@ -474,6 +475,9 @@ usersRouter.patch(
         [isActive, new Date(), userId, schoolId],
         client,
       );
+      if (!isActive) {
+        await revokeAllUserRefreshTokens(userId, client);
+      }
       await writeAuditLog(
         {
           actorUserId: actor.userId,

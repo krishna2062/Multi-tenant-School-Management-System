@@ -1,10 +1,14 @@
 import crypto from 'node:crypto';
-import { type CookieOptions, type Request, Router } from 'express';
+import { type Request, type Response, Router } from 'express';
 import { query, queryOne, withTransaction } from '../db.ts';
 import {
+  assertPasswordPolicy,
   assertSafeCsrfOnCookieMutation,
   asyncHandler,
   type AuthenticatedRequest,
+  checkRateLimit,
+  clearRateLimitKey,
+  createRateLimiter,
   type DbUserJoinedRow,
   generateRefreshToken,
   getRequestIp,
@@ -13,6 +17,7 @@ import {
   HttpError,
   mapUserProfile,
   requireAuth,
+  revokeAllUserRefreshTokens,
   signAccessToken,
   toRoleKey,
   validateImageDataUrl,
@@ -34,19 +39,59 @@ const USER_PROFILE_SELECT = `
 `;
 
 const REFRESH_COOKIE_NAME = 'dad_refresh_token';
+const DUMMY_BCRYPT_HASH = '$2a$11$012345678901234567890uQ5r8W5uQ5r8W5uQ5r8W5uQ5r8W5uQ5r';
 
-function buildRefreshCookieOptions(req: Request, expiresAt: Date): CookieOptions {
+const authIpRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 60,
+  keyPrefix: 'auth_ip',
+  message: 'Too many authentication requests. Please wait a minute and try again.',
+});
+
+const passwordChangeRateLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 15,
+  keyPrefix: 'auth_pw_change',
+  message: 'Too many password change attempts. Please try again later.',
+});
+
+function isHttpsRequest(req: Request): boolean {
   const forwardedProto = req.headers['x-forwarded-proto'];
-  const isHttps =
+  return (
     req.secure ||
-    (typeof forwardedProto === 'string' && forwardedProto.includes('https'));
-  return {
-    httpOnly: true,
-    secure: isHttps,
-    sameSite: isHttps ? 'none' : 'lax',
-    expires: expiresAt,
-    path: '/api/v1/auth',
-  };
+    (typeof forwardedProto === 'string' && forwardedProto.includes('https'))
+  );
+}
+
+function serializeRefreshCookie(
+  req: Request,
+  value: string,
+  expiresAt: Date,
+  maxAge?: number,
+): string {
+  const isHttps = isHttpsRequest(req);
+  const parts = [
+    `${REFRESH_COOKIE_NAME}=${encodeURIComponent(value)}`,
+    'Path=/api/v1/auth',
+    `Expires=${expiresAt.toUTCString()}`,
+    'HttpOnly',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (typeof maxAge === 'number') {
+    parts.push(`Max-Age=${Math.max(0, Math.floor(maxAge))}`);
+  }
+  if (isHttps) {
+    parts.push('Secure', 'Partitioned');
+  }
+  return parts.join('; ');
+}
+
+function setRefreshCookie(req: Request, res: Response, rawToken: string, expiresAt: Date): void {
+  res.append('Set-Cookie', serializeRefreshCookie(req, rawToken, expiresAt));
+}
+
+function clearRefreshCookie(req: Request, res: Response): void {
+  res.append('Set-Cookie', serializeRefreshCookie(req, '', new Date(0), 0));
 }
 
 async function ensureAccountCanSignIn(user: DbUserJoinedRow): Promise<void> {
@@ -80,20 +125,35 @@ export const authRouter = Router();
 
 authRouter.post(
   '/login',
+  authIpRateLimiter,
   asyncHandler(async (req, res) => {
-    const username = String(req.body?.username ?? '').trim();
-    const password = String(req.body?.password ?? '');
+    const rawUsername = req.body?.username;
+    const rawPassword = req.body?.password;
+    const username = typeof rawUsername === 'string' ? rawUsername.trim() : '';
+    const password = typeof rawPassword === 'string' ? rawPassword : '';
     const keepSignedIn = Boolean(req.body?.keepSignedIn);
 
-    if (!username || !password) {
+    if (!username || !password || username.length > 64 || password.length > 128) {
       throw new HttpError(
         401,
-        'Username and password are required.',
+        'Invalid username or password.',
         'INVALID_CREDENTIALS',
       );
     }
 
+    const ip = getRequestIp(req) || 'unknown';
     const normalized = username.toUpperCase();
+    const failKey = `${ip}:${normalized}`;
+    const rate = checkRateLimit('login_fail', failKey, 15 * 60_000, 15);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      throw new HttpError(
+        429,
+        'Too many login attempts for this account. Please try again later.',
+        'RATE_LIMITED',
+      );
+    }
+
     const user = await queryOne<DbUserJoinedRow>(
       `${USER_PROFILE_SELECT}
         WHERE u."NormalizedUsername" = $1
@@ -101,15 +161,19 @@ authRouter.post(
       [normalized],
     );
 
-    if (!user || !(await verifyPassword(password, user.PasswordHash))) {
+    const passwordOk = user
+      ? await verifyPassword(password, user.PasswordHash)
+      : await verifyPassword(password, DUMMY_BCRYPT_HASH);
+
+    if (!user || !passwordOk) {
       throw new HttpError(401, 'Invalid username or password.', 'INVALID_CREDENTIALS');
     }
 
+    clearRateLimitKey('login_fail', failKey);
     await ensureAccountCanSignIn(user);
 
     const now = new Date();
     const { rawToken, tokenHash, expiresAtUtc } = generateRefreshToken(keepSignedIn);
-    const ip = getRequestIp(req);
 
     await withTransaction(async (client) => {
       await query(
@@ -139,11 +203,7 @@ authRouter.post(
       schoolName: user.SchoolName,
     });
 
-    res.cookie(
-      REFRESH_COOKIE_NAME,
-      rawToken,
-      buildRefreshCookieOptions(req, expiresAtUtc),
-    );
+    setRefreshCookie(req, res, rawToken, expiresAtUtc);
     res.json({
       accessToken,
       expiresAt,
@@ -154,9 +214,12 @@ authRouter.post(
 
 authRouter.post(
   '/refresh',
+  authIpRateLimiter,
   asyncHandler(async (req, res) => {
     assertSafeCsrfOnCookieMutation(req);
-    const rawToken = String(req.cookies?.[REFRESH_COOKIE_NAME] ?? '');
+    const rawToken = typeof req.cookies?.[REFRESH_COOKIE_NAME] === 'string'
+      ? req.cookies[REFRESH_COOKIE_NAME]
+      : '';
     if (!rawToken) {
       throw new HttpError(401, 'Refresh token is missing.', 'REFRESH_MISSING');
     }
@@ -177,11 +240,28 @@ authRouter.post(
     );
 
     const now = new Date();
-    if (
-      !tokenRow ||
-      tokenRow.RevokedAtUtc !== null ||
-      new Date(tokenRow.ExpiresAtUtc).getTime() <= now.getTime()
-    ) {
+    if (!tokenRow) {
+      clearRefreshCookie(req, res);
+      throw new HttpError(
+        401,
+        'Session expired. Please sign in again.',
+        'REFRESH_INVALID',
+      );
+    }
+
+    if (tokenRow.RevokedAtUtc !== null) {
+      // Reuse of a previously revoked token invalidates all active sessions for this user.
+      await revokeAllUserRefreshTokens(tokenRow.UserId);
+      clearRefreshCookie(req, res);
+      throw new HttpError(
+        401,
+        'Session invalidated for security. Please sign in again.',
+        'REFRESH_REUSE_DETECTED',
+      );
+    }
+
+    if (new Date(tokenRow.ExpiresAtUtc).getTime() <= now.getTime()) {
+      clearRefreshCookie(req, res);
       throw new HttpError(
         401,
         'Session expired. Please sign in again.',
@@ -197,6 +277,7 @@ authRouter.post(
     );
 
     if (!user) {
+      clearRefreshCookie(req, res);
       throw new HttpError(401, 'Session user not found.', 'REFRESH_INVALID');
     }
 
@@ -211,13 +292,22 @@ authRouter.post(
     const ip = getRequestIp(req);
 
     await withTransaction(async (client) => {
-      await query(
+      const revoked = await queryOne<{ Id: string }>(
         `UPDATE refresh_tokens
             SET "RevokedAtUtc" = $1, "ReplacedByTokenHash" = $2, "UpdatedAtUtc" = $1
-          WHERE "Id" = $3`,
+          WHERE "Id" = $3 AND "RevokedAtUtc" IS NULL
+          RETURNING "Id"`,
         [now, next.tokenHash, tokenRow.Id],
         client,
       );
+      if (!revoked) {
+        await revokeAllUserRefreshTokens(user.Id, client);
+        throw new HttpError(
+          401,
+          'Session invalidated for security. Please sign in again.',
+          'REFRESH_REUSE_DETECTED',
+        );
+      }
       await query(
         `INSERT INTO refresh_tokens (
           "Id", "UserId", "TokenHash", "ExpiresAtUtc", "CreatedByIp", "CreatedAtUtc"
@@ -239,11 +329,7 @@ authRouter.post(
       schoolName: user.SchoolName,
     });
 
-    res.cookie(
-      REFRESH_COOKIE_NAME,
-      next.rawToken,
-      buildRefreshCookieOptions(req, next.expiresAtUtc),
-    );
+    setRefreshCookie(req, res, next.rawToken, next.expiresAtUtc);
     res.json({
       accessToken,
       expiresAt,
@@ -256,7 +342,9 @@ authRouter.post(
   '/logout',
   asyncHandler(async (req, res) => {
     assertSafeCsrfOnCookieMutation(req);
-    const rawToken = String(req.cookies?.[REFRESH_COOKIE_NAME] ?? '');
+    const rawToken = typeof req.cookies?.[REFRESH_COOKIE_NAME] === 'string'
+      ? req.cookies[REFRESH_COOKIE_NAME]
+      : '';
     if (rawToken) {
       const hash = hashRefreshToken(rawToken);
       await query(
@@ -267,10 +355,7 @@ authRouter.post(
       );
     }
 
-    res.clearCookie(
-      REFRESH_COOKIE_NAME,
-      buildRefreshCookieOptions(req, new Date(0)),
-    );
+    clearRefreshCookie(req, res);
     res.status(204).send();
   }),
 );
@@ -341,11 +426,25 @@ authRouter.patch(
 
 authRouter.post(
   '/change-password',
+  passwordChangeRateLimiter,
   requireAuth,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const userId = req.currentUser?.userId;
-    const currentPassword = String(req.body?.currentPassword ?? '');
-    const newPassword = String(req.body?.newPassword ?? '');
+    const currentPassword = typeof req.body?.currentPassword === 'string'
+      ? req.body.currentPassword
+      : '';
+    const newPassword = assertPasswordPolicy(
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword : '',
+      8,
+    );
+
+    if (!currentPassword || currentPassword.length > 128) {
+      throw new HttpError(
+        400,
+        'Current password is incorrect.',
+        'INVALID_CURRENT_PASSWORD',
+      );
+    }
 
     const user = await queryOne<{ Id: string; PasswordHash: string }>(
       'SELECT "Id", "PasswordHash" FROM app_users WHERE "Id" = $1 LIMIT 1',
@@ -363,22 +462,27 @@ authRouter.post(
       );
     }
 
-    if (newPassword.trim().length < 8) {
+    if (newPassword === currentPassword) {
       throw new HttpError(
         400,
-        'New password must be at least 8 characters.',
-        'WEAK_PASSWORD',
+        'New password must be different from your current password.',
+        'PASSWORD_UNCHANGED',
       );
     }
 
     const nextHash = await hashPassword(newPassword);
-    await query(
-      `UPDATE app_users
-          SET "PasswordHash" = $1, "MustChangePassword" = false, "UpdatedAtUtc" = $2
-        WHERE "Id" = $3`,
-      [nextHash, new Date(), user.Id],
-    );
+    await withTransaction(async (client) => {
+      await query(
+        `UPDATE app_users
+            SET "PasswordHash" = $1, "MustChangePassword" = false, "UpdatedAtUtc" = $2
+          WHERE "Id" = $3`,
+        [nextHash, new Date(), user.Id],
+        client,
+      );
+      await revokeAllUserRefreshTokens(user.Id, client);
+    });
 
+    clearRefreshCookie(req, res);
     res.status(204).send();
   }),
 );

@@ -2,7 +2,10 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { query, queryOne, withTransaction } from '../db.ts';
 import {
+  assertNonNegativeFiniteAmount,
+  assertPasswordPolicy,
   assertUuid,
+  assertValidUsername,
   asyncHandler,
   type AuthenticatedRequest,
   hashPassword,
@@ -11,6 +14,7 @@ import {
   requireAuth,
   requireRoles,
   requireSchoolId,
+  sanitizeFileName,
   toRoleKey,
   validateImageDataUrl,
 } from '../security.ts';
@@ -228,7 +232,7 @@ financeRouter.post(
     const className = String(req.body?.className ?? '').trim();
     const feeName = String(req.body?.feeName ?? '').trim();
     const category = String(req.body?.category ?? '').trim();
-    const amount = Number(req.body?.amount) || 0;
+    const amount = assertNonNegativeFiniteAmount(req.body?.amount, 'Fee amount', { allowZero: true });
     const frequency = ['OneTime', 'Monthly', 'Quarterly', 'Annual'].includes(
       String(req.body?.frequency ?? ''),
     )
@@ -256,7 +260,7 @@ financeRouter.put(
     const className = String(req.body?.className ?? '').trim();
     const feeName = String(req.body?.feeName ?? '').trim();
     const category = String(req.body?.category ?? '').trim();
-    const amount = Number(req.body?.amount) || 0;
+    const amount = assertNonNegativeFiniteAmount(req.body?.amount, 'Fee amount', { allowZero: true });
     const frequency = ['OneTime', 'Monthly', 'Quarterly', 'Annual'].includes(
       String(req.body?.frequency ?? ''),
     )
@@ -434,8 +438,11 @@ financeRouter.post(
     const studentId = assertUuid(String(req.body?.studentId ?? ''), 'studentId');
     const title = String(req.body?.title ?? '').trim();
     const dueDate = String(req.body?.dueDate ?? '').trim();
-    const grossAmount = Number(req.body?.grossAmount) || 0;
-    const discountAmount = Number(req.body?.discountAmount) || 0;
+    const grossAmount = assertNonNegativeFiniteAmount(req.body?.grossAmount, 'Gross amount', { allowZero: true });
+    const discountAmount = assertNonNegativeFiniteAmount(req.body?.discountAmount ?? 0, 'Discount amount', { allowZero: true });
+    if (discountAmount > grossAmount) {
+      throw new HttpError(400, 'Discount amount cannot exceed gross amount.', 'INVALID_AMOUNT');
+    }
 
     const student = await queryOne<{
       Id: string;
@@ -505,8 +512,11 @@ financeRouter.put(
     const invoiceId = assertUuid(req.params.invoiceId, 'invoiceId');
     const title = String(req.body?.title ?? '').trim();
     const dueDate = String(req.body?.dueDate ?? '').trim();
-    const grossAmount = Number(req.body?.grossAmount) || 0;
-    const discountAmount = Number(req.body?.discountAmount) || 0;
+    const grossAmount = assertNonNegativeFiniteAmount(req.body?.grossAmount, 'Gross amount', { allowZero: true });
+    const discountAmount = assertNonNegativeFiniteAmount(req.body?.discountAmount ?? 0, 'Discount amount', { allowZero: true });
+    if (discountAmount > grossAmount) {
+      throw new HttpError(400, 'Discount amount cannot exceed gross amount.', 'INVALID_AMOUNT');
+    }
     const requestedStatus = String(req.body?.status ?? '');
 
     const existing = await queryOne<{
@@ -809,7 +819,7 @@ financeRouter.post(
     const schoolId = requireSchoolId(req);
     const actor = req.currentUser!;
     const invoiceId = assertUuid(String(req.body?.invoiceId ?? ''), 'invoiceId');
-    const amount = Number(req.body?.amount) || 0;
+    const amount = assertNonNegativeFiniteAmount(req.body?.amount, 'Payment amount', { allowZero: false });
     const paymentMethod = String(req.body?.paymentMethod ?? 'Cash').trim();
     const referenceNo = req.body?.referenceNo ? String(req.body.referenceNo).trim() : null;
 
@@ -880,8 +890,8 @@ financeRouter.post(
       await query(
         `UPDATE student_fee_invoices
             SET "PaidAmount" = $1, "BalanceAmount" = $2, "Status" = $3, "UpdatedAtUtc" = $4
-          WHERE "Id" = $5`,
-        [newPaid, newBalance, nextStatus, now, inv.Id],
+          WHERE "Id" = $5 AND "SchoolId" = $6`,
+        [newPaid, newBalance, nextStatus, now, inv.Id, schoolId],
         client,
       );
 
@@ -947,7 +957,7 @@ financeRouter.post(
     const schoolId = requireSchoolId(req);
     const category = String(req.body?.category ?? '').trim();
     const title = String(req.body?.title ?? '').trim();
-    const amount = Number(req.body?.amount) || 0;
+    const amount = assertNonNegativeFiniteAmount(req.body?.amount, 'Expense amount', { allowZero: false });
     const expenseDate = String(req.body?.expenseDate ?? '').trim();
     const vendorName = String(req.body?.vendorName ?? '').trim();
     const paymentMethod = String(req.body?.paymentMethod ?? '').trim();
@@ -986,7 +996,7 @@ financeRouter.put(
     const expenseId = assertUuid(req.params.expenseId, 'expenseId');
     const category = String(req.body?.category ?? '').trim();
     const title = String(req.body?.title ?? '').trim();
-    const amount = Number(req.body?.amount) || 0;
+    const amount = assertNonNegativeFiniteAmount(req.body?.amount, 'Expense amount', { allowZero: false });
     const expenseDate = String(req.body?.expenseDate ?? '').trim();
     const vendorName = String(req.body?.vendorName ?? '').trim();
     const paymentMethod = String(req.body?.paymentMethod ?? '').trim();
@@ -1200,11 +1210,8 @@ hrRouter.post(
       let portalUsername: string | null = null;
       let portalRole: string | null = null;
       if (body.portalLogin?.username && String(body.portalLogin.username).trim()) {
-        const username = String(body.portalLogin.username).trim();
-        const rawPassword = String(body.portalLogin.password ?? '');
-        if (rawPassword.length < 8) {
-          throw new HttpError(400, 'Login password must be at least 8 characters.', 'WEAK_PASSWORD');
-        }
+        const username = assertValidUsername(String(body.portalLogin.username));
+        const rawPassword = assertPasswordPolicy(String(body.portalLogin.password ?? ''), 8);
         const norm = username.toUpperCase();
         const dupUser = await queryOne<{ Id: string }>(
           'SELECT "Id" FROM app_users WHERE "NormalizedUsername" = $1 LIMIT 1',
@@ -1494,11 +1501,10 @@ hrRouter.post(
     const now = new Date();
     const actor = req.currentUser!;
 
-    if (!emp.UserId && password.length < 8) {
-      throw new HttpError(400, 'Initial password must be at least 8 characters.', 'WEAK_PASSWORD');
-    }
-    if (password && password.length < 8) {
-      throw new HttpError(400, 'Password must be at least 8 characters.', 'WEAK_PASSWORD');
+    if (!emp.UserId) {
+      assertPasswordPolicy(password, 8);
+    } else if (password) {
+      assertPasswordPolicy(password, 8);
     }
 
     const nextHash = password ? await hashPassword(password) : null;
@@ -1849,7 +1855,15 @@ hrRouter.post(
         studentId = link.StudentId;
       }
     } else if (req.body?.studentId && /^[0-9a-f-]{36}$/i.test(String(req.body.studentId))) {
-      studentId = String(req.body.studentId);
+      const targetStudentId = String(req.body.studentId);
+      const validStudent = await queryOne<{ Id: string }>(
+        'SELECT "Id" FROM students WHERE "Id" = $1 AND "SchoolId" = $2 LIMIT 1',
+        [targetStudentId, schoolId],
+      );
+      if (!validStudent) {
+        throw new HttpError(404, 'Student not found in this school.', 'NOT_FOUND');
+      }
+      studentId = validStudent.Id;
     }
 
     const id = crypto.randomUUID();
@@ -2215,8 +2229,9 @@ hrRouter.get(
     if (!row) {
       throw new HttpError(404, 'Document not found.', 'NOT_FOUND');
     }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.json({
-      fileName: row.FileName,
+      fileName: sanitizeFileName(row.FileName),
       mimeType: row.MimeType,
       fileDataUrl: row.FileDataUrl,
     });
@@ -2234,7 +2249,7 @@ hrRouter.post(
     assertUuid(employeeId, 'employeeId');
     const title = String(body.title ?? '').trim().slice(0, 160);
     const documentType = String(body.documentType ?? 'Other').trim();
-    const fileName = String(body.fileName ?? '').trim().slice(0, 200);
+    const fileName = sanitizeFileName(String(body.fileName ?? ''));
     const mimeType = String(body.mimeType ?? '').trim().toLowerCase();
     const fileDataUrl = String(body.fileDataUrl ?? '').trim();
 
@@ -2254,14 +2269,18 @@ hrRouter.post(
         'INVALID_MIME',
       );
     }
-    if (!fileDataUrl.startsWith(`data:${mimeType};base64,`) && !fileDataUrl.startsWith('data:')) {
-      throw new HttpError(400, 'Invalid file data encoding.', 'INVALID_FILE');
+    const expectedPrefix = `data:${mimeType};base64,`;
+    if (!fileDataUrl.startsWith(expectedPrefix)) {
+      throw new HttpError(
+        400,
+        'File content type does not match the declared MIME type.',
+        'INVALID_FILE',
+      );
     }
-    const commaIdx = fileDataUrl.indexOf(',');
-    if (commaIdx === -1) {
-      throw new HttpError(400, 'Malformed base64 data URL.', 'INVALID_FILE');
+    const base64Part = fileDataUrl.slice(expectedPrefix.length);
+    if (!base64Part || !/^[A-Za-z0-9+/=\r\n]+$/.test(base64Part)) {
+      throw new HttpError(400, 'Malformed base64 file payload.', 'INVALID_FILE');
     }
-    const base64Part = fileDataUrl.slice(commaIdx + 1);
     const actualBytes = Math.floor((base64Part.length * 3) / 4);
     if (actualBytes <= 0 || actualBytes > MAX_DOC_BYTES) {
       throw new HttpError(
@@ -2871,15 +2890,37 @@ noticesRouter.get(
   }),
 );
 
+const VALID_NOTICE_AUDIENCES = new Set([
+  'all',
+  'admin',
+  'teacher',
+  'student',
+  'parent',
+  'hr',
+  'accountant',
+  'exam_section',
+]);
+
+function normalizeNoticePayload(rawBody: Record<string, unknown>) {
+  const title = String(rawBody?.title ?? '').trim().slice(0, 200);
+  const body = String(rawBody?.body ?? '').trim().slice(0, 5000);
+  const audienceRole = String(rawBody?.audienceRole ?? 'all').trim().toLowerCase();
+  if (!title || !body) {
+    throw new HttpError(400, 'Notice title and body are required.', 'VALIDATION_ERROR');
+  }
+  if (!VALID_NOTICE_AUDIENCES.has(audienceRole)) {
+    throw new HttpError(400, 'Invalid notice audience role.', 'INVALID_AUDIENCE');
+  }
+  return { title, body, audienceRole };
+}
+
 noticesRouter.post(
   '/',
   requireRoles('admin', 'hr', 'teacher', 'exam_section'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const actor = req.currentUser!;
-    const title = String(req.body?.title ?? '').trim();
-    const body = String(req.body?.body ?? '').trim();
-    const audienceRole = String(req.body?.audienceRole ?? 'all').trim().toLowerCase();
+    const { title, body, audienceRole } = normalizeNoticePayload(req.body ?? {});
     const id = crypto.randomUUID();
     const now = new Date();
 
@@ -2908,10 +2949,24 @@ noticesRouter.put(
   requireRoles('admin', 'hr', 'teacher', 'exam_section'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
+    const actor = req.currentUser!;
     const noticeId = assertUuid(req.params.noticeId, 'noticeId');
-    const title = String(req.body?.title ?? '').trim();
-    const body = String(req.body?.body ?? '').trim();
-    const audienceRole = String(req.body?.audienceRole ?? 'all').trim().toLowerCase();
+    const { title, body, audienceRole } = normalizeNoticePayload(req.body ?? {});
+
+    const existing = await queryOne<{ Id: string; PublishedByUserId: string | null }>(
+      'SELECT "Id", "PublishedByUserId" FROM notices WHERE "Id" = $1 AND "SchoolId" = $2',
+      [noticeId, schoolId],
+    );
+    if (!existing) {
+      throw new HttpError(404, 'Notice not found.', 'NOT_FOUND');
+    }
+    if (actor.role !== 'admin' && existing.PublishedByUserId !== actor.userId) {
+      throw new HttpError(
+        403,
+        'You can only edit notices that you published.',
+        'FORBIDDEN',
+      );
+    }
 
     const updated = await queryOne<{
       Id: string;
@@ -2945,7 +3000,23 @@ noticesRouter.delete(
   requireRoles('admin', 'hr', 'teacher', 'exam_section'),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
+    const actor = req.currentUser!;
     const noticeId = assertUuid(req.params.noticeId, 'noticeId');
+    const existing = await queryOne<{ Id: string; PublishedByUserId: string | null }>(
+      'SELECT "Id", "PublishedByUserId" FROM notices WHERE "Id" = $1 AND "SchoolId" = $2',
+      [noticeId, schoolId],
+    );
+    if (!existing) {
+      throw new HttpError(404, 'Notice not found.', 'NOT_FOUND');
+    }
+    if (actor.role !== 'admin' && existing.PublishedByUserId !== actor.userId) {
+      throw new HttpError(
+        403,
+        'You can only delete notices that you published.',
+        'FORBIDDEN',
+      );
+    }
+
     const deleted = await query<{ Id: string }>(
       'DELETE FROM notices WHERE "Id" = $1 AND "SchoolId" = $2 RETURNING "Id"',
       [noticeId, schoolId],

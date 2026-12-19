@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { query, queryOne, withTransaction } from '../db.ts';
 import {
+  assertPasswordPolicy,
   assertUuid,
+  assertValidUsername,
   asyncHandler,
   type AuthenticatedRequest,
   hashPassword,
@@ -1188,7 +1190,8 @@ parentsRouter.post(
     await withTransaction(async (client) => {
       let userId: string | null = null;
       if (body.portalLogin?.username && String(body.portalLogin.username).trim()) {
-        const username = String(body.portalLogin.username).trim();
+        const username = assertValidUsername(String(body.portalLogin.username));
+        const parentPassword = assertPasswordPolicy(String(body.portalLogin.password ?? ''), 8);
         const norm = username.toUpperCase();
         const dup = await queryOne<{ Id: string }>(
           'SELECT "Id" FROM app_users WHERE "NormalizedUsername" = $1 LIMIT 1',
@@ -1199,7 +1202,7 @@ parentsRouter.post(
           throw new HttpError(409, `Username '${username}' already exists.`, 'DUPLICATE_USERNAME');
         }
         userId = crypto.randomUUID();
-        const hash = await hashPassword(String(body.portalLogin.password ?? ''));
+        const hash = await hashPassword(parentPassword);
         await query(
           `INSERT INTO app_users (
             "Id", "SchoolId", "Username", "NormalizedUsername", "Email", "FullName", "Phone", "PhotoUrl",

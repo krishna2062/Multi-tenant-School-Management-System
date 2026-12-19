@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { query, queryOne, withTransaction } from '../db.ts';
 import {
+  assertPasswordPolicy,
   assertUuid,
+  assertValidUsername,
   asyncHandler,
   type AuthenticatedRequest,
   type DbUserJoinedRow,
@@ -11,6 +13,8 @@ import {
   mapUserProfile,
   requireAuth,
   requireRoles,
+  revokeAllSchoolRefreshTokens,
+  revokeAllUserRefreshTokens,
   validateImageDataUrl,
   writeAuditLog,
 } from '../security.ts';
@@ -217,6 +221,8 @@ superAdminRouter.post(
     if (!schoolCode || !schoolName || !adminUsername || !adminPassword) {
       throw new HttpError(400, 'School code, school name, admin username, and admin password are required.', 'VALIDATION_ERROR');
     }
+    assertValidUsername(adminUsername);
+    assertPasswordPolicy(adminPassword, 8);
     if (!logoUrl) {
       throw new HttpError(400, 'School logo is required when registering a school.', 'LOGO_REQUIRED');
     }
@@ -552,6 +558,9 @@ superAdminRouter.patch(
         [status, new Date(), schoolId],
         client,
       );
+      if (status === 'Suspended') {
+        await revokeAllSchoolRefreshTokens(schoolId, client);
+      }
       await writeAuditLog(
         {
           actorUserId: actor.userId,
@@ -586,18 +595,24 @@ superAdminRouter.delete(
 
     const actor = req.currentUser!;
     await withTransaction(async (client) => {
+      await revokeAllSchoolRefreshTokens(schoolId, client);
       const tables = [
         'payment_records',
         'student_fee_invoices',
         'fee_structures',
         'expense_records',
+        'payroll_records',
+        'employee_documents',
+        'employee_attendance',
         'exam_marks',
+        'exam_routines',
         'exam_subjects',
         'examinations',
         'attendance_records',
         'student_parents',
         'homeworks',
         'timetable_slots',
+        'class_subjects',
         'leave_requests',
         'notices',
         'students',
@@ -697,14 +712,14 @@ superAdminRouter.post(
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const body = req.body ?? {};
     const schoolId = assertUuid(String(body.schoolId ?? ''), 'schoolId');
-    const username = String(body.username ?? '').trim();
+    const username = assertValidUsername(String(body.username ?? ''));
     const email = String(body.email ?? '').trim();
     const fullName = String(body.fullName ?? '').trim();
     const phone = body.phone ? String(body.phone).trim() : null;
-    const password = String(body.password ?? '');
+    const password = assertPasswordPolicy(String(body.password ?? ''), 8);
     const mustChangePassword = Boolean(body.mustChangePassword);
 
-    if (!username || !password || !fullName) {
+    if (!fullName) {
       throw new HttpError(400, 'Full name, username, and password are required.', 'VALIDATION_ERROR');
     }
 
@@ -895,6 +910,7 @@ superAdminRouter.delete(
         },
         client,
       );
+      await revokeAllUserRefreshTokens(userId, client);
       await query('DELETE FROM app_users WHERE "Id" = $1', [userId], client);
     });
 
@@ -906,12 +922,8 @@ superAdminRouter.patch(
   '/school-admins/:userId/reset-password',
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const userId = assertUuid(req.params.userId, 'userId');
-    const newPassword = String(req.body?.newPassword ?? '');
+    const newPassword = assertPasswordPolicy(String(req.body?.newPassword ?? ''), 8);
     const mustChangePassword = Boolean(req.body?.mustChangePassword);
-
-    if (newPassword.trim().length < 8) {
-      throw new HttpError(400, 'Password must be at least 8 characters.', 'WEAK_PASSWORD');
-    }
 
     const existing = await queryOne<{
       Id: string;
@@ -940,6 +952,7 @@ superAdminRouter.patch(
         [nextHash, mustChangePassword, new Date(), userId],
         client,
       );
+      await revokeAllUserRefreshTokens(userId, client);
       await writeAuditLog(
         {
           actorUserId: actor.userId,
@@ -988,6 +1001,9 @@ superAdminRouter.patch(
         [isActive, new Date(), userId],
         client,
       );
+      if (!isActive) {
+        await revokeAllUserRefreshTokens(userId, client);
+      }
       await writeAuditLog(
         {
           actorUserId: actor.userId,

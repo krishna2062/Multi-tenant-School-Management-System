@@ -12,11 +12,37 @@ import { financeRouter, hrRouter, noticesRouter } from './routes/financeHrNotice
 import { dashboardRouter, settingsRouter, usersRouter } from './routes/schoolAdmin.ts';
 import { parentsRouter, studentsRouter } from './routes/studentsParents.ts';
 import { superAdminRouter } from './routes/superadmin.ts';
-import { HttpError } from './security.ts';
+import { createRateLimiter, HttpError } from './security.ts';
+
+const apiRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 300,
+  keyPrefix: 'api',
+  message: 'Too many requests. Please slow down and try again shortly.',
+});
 
 export function createApiApp(): express.Express {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', true);
+
+  // Defensive security headers (no X-Frame-Options so embedded iframe preview continues working)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    const forwardedProto = req.headers['x-forwarded-proto'];
+    const isHttps =
+      req.secure ||
+      (typeof forwardedProto === 'string' && forwardedProto.includes('https'));
+    if (isHttps) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '5mb' }));
   app.use(cookieParser());
 
@@ -29,6 +55,8 @@ export function createApiApp(): express.Express {
       next(err);
     }
   });
+
+  app.use('/api/v1', apiRateLimiter);
 
   app.use('/api/v1', async (_req: Request, _res: Response, next: NextFunction) => {
     try {
@@ -78,6 +106,22 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const bodyErr = err as { type?: string; status?: number };
+    if (bodyErr?.type === 'entity.parse.failed' || (err instanceof SyntaxError && bodyErr?.status === 400)) {
+      res.status(400).json({
+        code: 'INVALID_JSON',
+        message: 'Malformed JSON request body.',
+      });
+      return;
+    }
+    if (bodyErr?.type === 'entity.too.large') {
+      res.status(413).json({
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Request payload exceeds the maximum allowed size.',
+      });
+      return;
+    }
+
     const pgCode = (err as { code?: string })?.code;
     if (pgCode === '23505') {
       res.status(409).json({
@@ -90,6 +134,13 @@ export function createApiApp(): express.Express {
       res.status(409).json({
         code: 'FOREIGN_KEY_CONFLICT',
         message: 'This record is referenced by other data and cannot be modified.',
+      });
+      return;
+    }
+    if (pgCode === '22P02') {
+      res.status(400).json({
+        code: 'INVALID_INPUT',
+        message: 'One or more input values have an invalid format.',
       });
       return;
     }
@@ -121,10 +172,12 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const message =
-      err instanceof Error ? err.message : 'An unexpected internal server error occurred.';
-    console.error('[API Error]', message);
-    res.status(500).json({ code: 'INTERNAL_ERROR', message });
+    const internalMessage = err instanceof Error ? err.message : 'Unknown error';
+    console.error('[API Error]', internalMessage);
+    res.status(500).json({
+      code: 'INTERNAL_ERROR',
+      message: 'An unexpected internal server error occurred.',
+    });
   });
 
   return app;
