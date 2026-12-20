@@ -109,4 +109,5 @@ export interface SchoolSettingsDto {
   currencyCode: string;
   dateCalendarMode: 'AD' | 'BS';
   activeSessionName: string;
+  finalGrade?: number | null;
 }

@@ -477,13 +477,38 @@ financeRouter.post(
     const invoiceNo = `${prefix}-${yyyymmdd()}-${randomDigits()}`;
     const id = crypto.randomUUID();
 
+    const activeSess = await queryOne<{ Id: string }>(
+      'SELECT "Id" FROM academic_sessions WHERE "SchoolId" = $1 AND "IsCurrent" = true LIMIT 1',
+      [schoolId],
+    );
+    const activeEnr = activeSess
+      ? await queryOne<{ Id: string }>(
+          'SELECT "Id" FROM student_enrollments WHERE "SchoolId" = $1 AND "StudentId" = $2 AND "AcademicSessionId" = $3 LIMIT 1',
+          [schoolId, student.Id, activeSess.Id],
+        )
+      : null;
+
     await query(
       `INSERT INTO student_fee_invoices (
         "Id", "SchoolId", "InvoiceNo", "StudentId", "Title", "DueDate",
         "GrossAmount", "DiscountAmount", "NetAmount", "PaidAmount", "BalanceAmount",
-        "Status", "CreatedAtUtc"
-      ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,0,$9,$10,$11)`,
-      [id, schoolId, invoiceNo, student.Id, title, dueDate, grossAmount, discountAmount, netAmount, status, new Date()],
+        "Status", "AcademicSessionId", "EnrollmentId", "CreatedAtUtc"
+      ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,0,$9,$10,$11,$12,$13)`,
+      [
+        id,
+        schoolId,
+        invoiceNo,
+        student.Id,
+        title,
+        dueDate,
+        grossAmount,
+        discountAmount,
+        netAmount,
+        status,
+        activeSess?.Id ?? null,
+        activeEnr?.Id ?? null,
+        new Date(),
+      ],
     );
 
     res.json({
@@ -814,6 +839,20 @@ financeRouter.post(
       let skippedCount = 0;
       const dateTag = yyyymmdd();
 
+      const activeSess = await queryOne<{ Id: string }>(
+        'SELECT "Id" FROM academic_sessions WHERE "SchoolId" = $1 AND "IsCurrent" = true LIMIT 1',
+        [schoolId],
+        client,
+      );
+      const enrRows = activeSess
+        ? await query<{ Id: string; StudentId: string }>(
+            'SELECT "Id", "StudentId" FROM student_enrollments WHERE "SchoolId" = $1 AND "AcademicSessionId" = $2',
+            [schoolId, activeSess.Id],
+            client,
+          )
+        : [];
+      const enrByStudent = new Map(enrRows.map((e) => [e.StudentId, e.Id]));
+
       for (const st of students) {
         if (skipDuplicates && existingSet.has(st.Id)) {
           skippedCount += 1;
@@ -824,8 +863,8 @@ financeRouter.post(
           `INSERT INTO student_fee_invoices (
             "Id", "SchoolId", "InvoiceNo", "StudentId", "Title", "DueDate",
             "GrossAmount", "DiscountAmount", "NetAmount", "PaidAmount", "BalanceAmount",
-            "Status", "CreatedAtUtc"
-          ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,0,$9,$10,$11)`,
+            "Status", "AcademicSessionId", "EnrollmentId", "CreatedAtUtc"
+          ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,0,$9,$10,$11,$12,$13)`,
           [
             crypto.randomUUID(),
             schoolId,
@@ -837,6 +876,8 @@ financeRouter.post(
             discountAmount,
             netAmount,
             status,
+            activeSess?.Id ?? null,
+            enrByStudent.get(st.Id) ?? null,
             now,
           ],
           client,

@@ -535,6 +535,7 @@ settingsRouter.get(
         resultFormat: 'standard',
         resultHeaderNote: null,
         principalName: null,
+        finalGrade: null,
       });
       return;
     }
@@ -558,6 +559,7 @@ settingsRouter.get(
       ResultFormat: string | null;
       ResultHeaderNote: string | null;
       PrincipalName: string | null;
+      FinalGrade: number | null;
     }>('SELECT * FROM school_tenants WHERE "Id" = $1', [schoolId]);
     if (!school) {
       throw new HttpError(404, 'School settings not found.', 'NOT_FOUND');
@@ -582,6 +584,7 @@ settingsRouter.get(
       resultFormat: school.ResultFormat || 'standard',
       resultHeaderNote: school.ResultHeaderNote ?? null,
       principalName: school.PrincipalName ?? null,
+      finalGrade: school.FinalGrade !== null && school.FinalGrade !== undefined ? Number(school.FinalGrade) : null,
     });
   }),
 );
@@ -608,6 +611,20 @@ settingsRouter.put(
       .replace(/[^A-Z0-9-]/g, '')
       .slice(0, 16);
 
+    const hasFinalGrade = Object.prototype.hasOwnProperty.call(body, 'finalGrade');
+    const rawFinalGrade = body.finalGrade;
+    const finalGradeVal =
+      rawFinalGrade === '' || rawFinalGrade === null || rawFinalGrade === undefined
+        ? null
+        : Number(rawFinalGrade);
+    if (
+      hasFinalGrade &&
+      finalGradeVal !== null &&
+      (!Number.isInteger(finalGradeVal) || finalGradeVal < 1 || finalGradeVal > 16)
+    ) {
+      throw new HttpError(400, 'Final grade must be a whole number between 1 and 16 (e.g. 10 or 12).', 'VALIDATION_ERROR');
+    }
+
     const updated = await queryOne<{
       Id: string;
       SchoolCode: string;
@@ -627,6 +644,7 @@ settingsRouter.put(
       ResultFormat: string | null;
       ResultHeaderNote: string | null;
       PrincipalName: string | null;
+      FinalGrade: number | null;
     }>(
       `UPDATE school_tenants
           SET "SchoolName" = COALESCE(NULLIF($1,''), "SchoolName"),
@@ -645,8 +663,9 @@ settingsRouter.put(
               "ResultFormat" = COALESCE(NULLIF($15,''), "ResultFormat"),
               "ResultHeaderNote" = COALESCE($16, "ResultHeaderNote"),
               "PrincipalName" = COALESCE($17, "PrincipalName"),
-              "UpdatedAtUtc" = $18
-        WHERE "Id" = $19
+              "FinalGrade" = CASE WHEN $18 THEN $19 ELSE "FinalGrade" END,
+              "UpdatedAtUtc" = $20
+        WHERE "Id" = $21
         RETURNING *`,
       [
         String(body.schoolName ?? '').trim(),
@@ -668,6 +687,8 @@ settingsRouter.put(
           ? String(body.resultHeaderNote ?? '').trim() || null
           : null,
         body.principalName !== undefined ? String(body.principalName ?? '').trim() || null : null,
+        hasFinalGrade,
+        finalGradeVal,
         new Date(),
         schoolId,
       ],
@@ -696,6 +717,7 @@ settingsRouter.put(
       resultFormat: updated.ResultFormat || 'standard',
       resultHeaderNote: updated.ResultHeaderNote ?? null,
       principalName: updated.PrincipalName ?? null,
+      finalGrade: updated.FinalGrade !== null && updated.FinalGrade !== undefined ? Number(updated.FinalGrade) : null,
     });
   }),
 );

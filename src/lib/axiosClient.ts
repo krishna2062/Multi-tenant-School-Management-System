@@ -121,7 +121,13 @@ axiosClient.interceptors.response.use(
         return axiosClient(originalConfig);
       } catch (refreshErr) {
         const normalized = normalizeApiError(refreshErr);
-        if (normalized.status === 401 || normalized.status === 403) {
+        const isAuthFailure =
+          normalized.status === 401 ||
+          (normalized.status === 403 &&
+            (normalized.code === 'ACCOUNT_SUSPENDED' ||
+              normalized.code === 'SCHOOL_SUSPENDED' ||
+              normalized.code === 'MAINTENANCE_MODE'));
+        if (isAuthFailure) {
           setAccessToken(null);
           onUnauthorizedCallback?.();
         }

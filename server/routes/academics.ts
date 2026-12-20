@@ -1815,23 +1815,38 @@ attendanceRouter.post(
     const now = new Date();
 
     await withTransaction(async (client) => {
+      const currentSess = await queryOne<{ Id: string }>(
+        'SELECT "Id" FROM academic_sessions WHERE "SchoolId" = $1 AND "IsCurrent" = true LIMIT 1',
+        [schoolId],
+        client,
+      );
       for (const entry of entries) {
         const studentId = assertUuid(String(entry.studentId ?? ''), 'studentId');
         const status = ['Present', 'Absent', 'Late', 'Excused'].includes(String(entry.status))
           ? String(entry.status)
           : 'Present';
         const remarks = entry.remarks ? String(entry.remarks) : null;
+        const enr = currentSess
+          ? await queryOne<{ Id: string }>(
+              'SELECT "Id" FROM student_enrollments WHERE "SchoolId" = $1 AND "StudentId" = $2 AND "AcademicSessionId" = $3 LIMIT 1',
+              [schoolId, studentId, currentSess.Id],
+              client,
+            )
+          : null;
 
         await query(
           `INSERT INTO attendance_records (
             "Id", "SchoolId", "StudentId", "ClassRoomId", "SectionId",
-            "AttendanceDate", "Status", "Remarks", "MarkedByUserId", "CreatedAtUtc"
-          ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10)
+            "AttendanceDate", "Status", "Remarks", "MarkedByUserId",
+            "AcademicSessionId", "EnrollmentId", "CreatedAtUtc"
+          ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10,$11,$12)
           ON CONFLICT ("StudentId", "AttendanceDate") DO UPDATE
              SET "Status" = EXCLUDED."Status",
                  "Remarks" = EXCLUDED."Remarks",
                  "MarkedByUserId" = EXCLUDED."MarkedByUserId",
-                 "UpdatedAtUtc" = $10`,
+                 "AcademicSessionId" = COALESCE(attendance_records."AcademicSessionId", EXCLUDED."AcademicSessionId"),
+                 "EnrollmentId" = COALESCE(attendance_records."EnrollmentId", EXCLUDED."EnrollmentId"),
+                 "UpdatedAtUtc" = $12`,
           [
             crypto.randomUUID(),
             schoolId,
@@ -1842,6 +1857,8 @@ attendanceRouter.post(
             status,
             remarks,
             actor.userId,
+            currentSess?.Id ?? null,
+            enr?.Id ?? null,
             now,
           ],
           client,
@@ -2860,14 +2877,27 @@ examinationsRouter.put(
           );
         }
 
+        const examMeta = await queryOne<{ AcademicSessionId: string | null }>(
+          'SELECT "AcademicSessionId" FROM examinations WHERE "Id" = $1 AND "SchoolId" = $2',
+          [examinationId, schoolId],
+          client,
+        );
+        const enrMeta = examMeta?.AcademicSessionId
+          ? await queryOne<{ Id: string }>(
+              'SELECT "Id" FROM student_enrollments WHERE "SchoolId" = $1 AND "StudentId" = $2 AND "AcademicSessionId" = $3 LIMIT 1',
+              [schoolId, studentId, examMeta.AcademicSessionId],
+              client,
+            )
+          : null;
+
         await query(
           `INSERT INTO exam_marks (
             "Id", "SchoolId", "ExamSubjectId", "StudentId", "MarksObtained",
             "IsAbsent", "Remarks", "IsPublished", "ReviewStatus", "EnteredByUserId",
             "SubmittedByUserId", "SubmittedAtUtc",
             "ReviewedByUserId", "ReviewedAtUtc", "ReviewRemarks",
-            "PublishedByUserId", "PublishedAtUtc", "CreatedAtUtc"
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+            "PublishedByUserId", "PublishedAtUtc", "AcademicSessionId", "EnrollmentId", "CreatedAtUtc"
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
           ON CONFLICT ("ExamSubjectId", "StudentId") DO UPDATE
              SET "MarksObtained" = EXCLUDED."MarksObtained",
                  "IsAbsent" = EXCLUDED."IsAbsent",
@@ -2882,7 +2912,9 @@ examinationsRouter.put(
                  "ReviewRemarks" = COALESCE(EXCLUDED."ReviewRemarks", exam_marks."ReviewRemarks"),
                  "PublishedByUserId" = COALESCE(EXCLUDED."PublishedByUserId", exam_marks."PublishedByUserId"),
                  "PublishedAtUtc" = COALESCE(EXCLUDED."PublishedAtUtc", exam_marks."PublishedAtUtc"),
-                 "UpdatedAtUtc" = $18`,
+                 "AcademicSessionId" = COALESCE(exam_marks."AcademicSessionId", EXCLUDED."AcademicSessionId"),
+                 "EnrollmentId" = COALESCE(exam_marks."EnrollmentId", EXCLUDED."EnrollmentId"),
+                 "UpdatedAtUtc" = $20`,
           [
             crypto.randomUUID(),
             schoolId,
@@ -2901,6 +2933,8 @@ examinationsRouter.put(
             action === 'verify' || action === 'return' || action === 'publish' ? reviewRemarks : null,
             action === 'publish' ? actor.userId : null,
             action === 'publish' ? now : null,
+            examMeta?.AcademicSessionId ?? null,
+            enrMeta?.Id ?? null,
             now,
           ],
           client,
@@ -3395,23 +3429,41 @@ examinationsRouter.post(
     const now = new Date();
 
     await withTransaction(async (client) => {
+      const esExam = await queryOne<{ AcademicSessionId: string | null }>(
+        `SELECT ex."AcademicSessionId"
+           FROM exam_subjects es
+           JOIN examinations ex ON ex."Id" = es."ExaminationId"
+          WHERE es."Id" = $1 AND es."SchoolId" = $2`,
+        [examSubjectId, schoolId],
+        client,
+      );
       for (const entry of entries) {
         const studentId = assertUuid(String(entry.studentId ?? ''), 'studentId');
         const marksObtained = Number(entry.marksObtained) || 0;
         const isAbsent = Boolean(entry.isAbsent);
         const remarks = entry.remarks ? String(entry.remarks) : null;
+        const enrMeta = esExam?.AcademicSessionId
+          ? await queryOne<{ Id: string }>(
+              'SELECT "Id" FROM student_enrollments WHERE "SchoolId" = $1 AND "StudentId" = $2 AND "AcademicSessionId" = $3 LIMIT 1',
+              [schoolId, studentId, esExam.AcademicSessionId],
+              client,
+            )
+          : null;
 
         await query(
           `INSERT INTO exam_marks (
             "Id", "SchoolId", "ExamSubjectId", "StudentId", "MarksObtained",
-            "IsAbsent", "Remarks", "IsPublished", "ReviewStatus", "EnteredByUserId", "CreatedAtUtc"
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,false,'Draft',$8,$9)
+            "IsAbsent", "Remarks", "IsPublished", "ReviewStatus", "EnteredByUserId",
+            "AcademicSessionId", "EnrollmentId", "CreatedAtUtc"
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,false,'Draft',$8,$9,$10,$11)
           ON CONFLICT ("ExamSubjectId", "StudentId") DO UPDATE
              SET "MarksObtained" = EXCLUDED."MarksObtained",
                  "IsAbsent" = EXCLUDED."IsAbsent",
                  "Remarks" = EXCLUDED."Remarks",
                  "EnteredByUserId" = EXCLUDED."EnteredByUserId",
-                 "UpdatedAtUtc" = $9`,
+                 "AcademicSessionId" = COALESCE(exam_marks."AcademicSessionId", EXCLUDED."AcademicSessionId"),
+                 "EnrollmentId" = COALESCE(exam_marks."EnrollmentId", EXCLUDED."EnrollmentId"),
+                 "UpdatedAtUtc" = $11`,
           [
             crypto.randomUUID(),
             schoolId,
@@ -3421,6 +3473,8 @@ examinationsRouter.post(
             isAbsent,
             remarks,
             actor.userId,
+            esExam?.AcademicSessionId ?? null,
+            enrMeta?.Id ?? null,
             now,
           ],
           client,

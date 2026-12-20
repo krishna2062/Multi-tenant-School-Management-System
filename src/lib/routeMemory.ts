@@ -27,6 +27,11 @@ export function isSafeRoleRoute(path: unknown, role: RoleCode): path is string {
 export function saveLastRoute(role: RoleCode, fullPath: string): void {
   if (!isSafeRoleRoute(fullPath, role)) return;
   try {
+    window.localStorage.setItem(`${LAST_ROUTE_PREFIX}${role}`, fullPath);
+  } catch {
+    // Ignore storage quota/access failures
+  }
+  try {
     window.sessionStorage.setItem(`${LAST_ROUTE_PREFIX}${role}`, fullPath);
   } catch {
     // Ignore storage quota/access failures
@@ -35,24 +40,35 @@ export function saveLastRoute(role: RoleCode, fullPath: string): void {
 
 export function getLastRoute(role: RoleCode): string | null {
   try {
-    const raw = window.sessionStorage.getItem(`${LAST_ROUTE_PREFIX}${role}`);
+    const raw =
+      window.localStorage.getItem(`${LAST_ROUTE_PREFIX}${role}`) ??
+      window.sessionStorage.getItem(`${LAST_ROUTE_PREFIX}${role}`);
     return isSafeRoleRoute(raw, role) ? raw : null;
   } catch {
     return null;
   }
 }
 
+function clearStorePrefix(store: Storage): void {
+  const keysToRemove: string[] = [];
+  for (let i = 0; i < store.length; i += 1) {
+    const k = store.key(i);
+    if (k && k.startsWith(LAST_ROUTE_PREFIX)) {
+      keysToRemove.push(k);
+    }
+  }
+  keysToRemove.forEach((k) => store.removeItem(k));
+  store.removeItem(PENDING_RETURN_KEY);
+}
+
 export function clearLastRoutes(): void {
   try {
-    const keysToRemove: string[] = [];
-    for (let i = 0; i < window.sessionStorage.length; i += 1) {
-      const k = window.sessionStorage.key(i);
-      if (k && k.startsWith(LAST_ROUTE_PREFIX)) {
-        keysToRemove.push(k);
-      }
-    }
-    keysToRemove.forEach((k) => window.sessionStorage.removeItem(k));
-    window.sessionStorage.removeItem(PENDING_RETURN_KEY);
+    clearStorePrefix(window.localStorage);
+  } catch {
+    // Ignore storage failures
+  }
+  try {
+    clearStorePrefix(window.sessionStorage);
   } catch {
     // Ignore storage failures
   }
@@ -60,6 +76,11 @@ export function clearLastRoutes(): void {
 
 export function savePendingReturnPath(fullPath: string): void {
   if (!isSafeRelativePath(fullPath)) return;
+  try {
+    window.localStorage.setItem(PENDING_RETURN_KEY, fullPath);
+  } catch {
+    // Ignore storage failures
+  }
   try {
     window.sessionStorage.setItem(PENDING_RETURN_KEY, fullPath);
   } catch {
@@ -69,7 +90,9 @@ export function savePendingReturnPath(fullPath: string): void {
 
 export function peekPendingReturnPath(): string | null {
   try {
-    const raw = window.sessionStorage.getItem(PENDING_RETURN_KEY);
+    const raw =
+      window.localStorage.getItem(PENDING_RETURN_KEY) ??
+      window.sessionStorage.getItem(PENDING_RETURN_KEY);
     return isSafeRelativePath(raw) ? raw : null;
   } catch {
     return null;
@@ -77,11 +100,20 @@ export function peekPendingReturnPath(): string | null {
 }
 
 export function consumePendingReturnPath(): string | null {
+  let raw: string | null = null;
   try {
-    const raw = window.sessionStorage.getItem(PENDING_RETURN_KEY);
-    window.sessionStorage.removeItem(PENDING_RETURN_KEY);
-    return isSafeRelativePath(raw) ? raw : null;
+    raw = window.localStorage.getItem(PENDING_RETURN_KEY);
+    window.localStorage.removeItem(PENDING_RETURN_KEY);
   } catch {
-    return null;
+    // Ignore storage failures
   }
+  try {
+    if (!raw) {
+      raw = window.sessionStorage.getItem(PENDING_RETURN_KEY);
+    }
+    window.sessionStorage.removeItem(PENDING_RETURN_KEY);
+  } catch {
+    // Ignore storage failures
+  }
+  return isSafeRelativePath(raw) ? raw : null;
 }

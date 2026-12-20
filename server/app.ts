@@ -11,6 +11,7 @@ import {
 } from './routes/academics.ts';
 import { alumniRouter } from './routes/alumni.ts';
 import { authRouter } from './routes/auth.ts';
+import { enrollmentsRouter } from './routes/enrollments.ts';
 import { financeRouter, hrRouter, noticesRouter } from './routes/financeHrNotices.ts';
 import { dashboardRouter, settingsRouter, usersRouter } from './routes/schoolAdmin.ts';
 import { parentsRouter, studentsRouter } from './routes/studentsParents.ts';
@@ -154,6 +155,7 @@ export function createApiApp(): express.Express {
   app.use('/api/v1/dashboard', dashboardRouter);
   app.use('/api/v1/students', studentsRouter);
   app.use('/api/v1/alumni', alumniRouter);
+  app.use('/api/v1/enrollments', enrollmentsRouter);
   app.use('/api/v1/parents', parentsRouter);
   app.use('/api/v1/academics', academicsRouter);
   app.use('/api/v1/homework', homeworkRouter);

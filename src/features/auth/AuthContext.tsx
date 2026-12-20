@@ -15,6 +15,7 @@ import { ROLE_PORTALS } from '../../lib/rbac';
 import {
   clearLastRoutes,
   consumePendingReturnPath,
+  getLastRoute,
   isSafeRoleRoute,
   savePendingReturnPath,
 } from '../../lib/routeMemory';
@@ -125,6 +126,21 @@ function isProtectedPath(pathname: string): boolean {
   return pathname !== '/login';
 }
 
+function isHardAuthError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status ?? 0;
+  const code = (err as { code?: string })?.code ?? '';
+  if (status === 401) return true;
+  if (
+    status === 403 &&
+    (code === 'ACCOUNT_SUSPENDED' ||
+      code === 'SCHOOL_SUSPENDED' ||
+      code === 'MAINTENANCE_MODE')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -197,14 +213,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(res.user);
       setSessionError(null);
     } catch (err) {
-      const status = (err as { status?: number })?.status ?? 0;
-      if (status === 401 || status === 403) {
+      if (isHardAuthError(err)) {
         writeSessionHint(false);
         setAccessToken(null);
         setUser(null);
         setSessionError(null);
       } else {
-        // Keep session hint and current URL intact during transient server/network issues.
+        // Keep session hint and current URL intact during transient server/proxy/network issues.
         setSessionError(
           (err as { message?: string })?.message ||
             'Unable to verify your session right now. Please retry.',
@@ -246,8 +261,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSessionError(null);
       } catch (err) {
         if (!active) return;
-        const status = (err as { status?: number })?.status ?? 0;
-        if (status === 401 || status === 403) {
+        if (isHardAuthError(err)) {
           writeSessionHint(false);
           setAccessToken(null);
           setUser(null);
@@ -310,7 +324,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setCachedBrand(null);
         }
         const pendingPath = consumePendingReturnPath();
-        const candidate = redirectTo ?? pendingPath;
+        const lastRoute = getLastRoute(res.user.role);
+        const candidate = redirectTo ?? pendingPath ?? lastRoute;
         const nextPath = isSafeRoleRoute(candidate, res.user.role)
           ? candidate
           : ROLE_PORTALS[res.user.role].homePath;

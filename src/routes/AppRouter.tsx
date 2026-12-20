@@ -27,6 +27,7 @@ import {
   AdminCertificatesPage,
   AdminStudentHistoryPage,
 } from '../features/admin/AlumniManagementPages';
+import { YearlyPromotionPage } from '../features/admin/YearlyPromotionPage';
 import {
   AdminAttendancePage,
   AdminExamsPage,
@@ -149,6 +150,7 @@ export function AppRouter() {
       <Route element={<ProtectedRoute allowedRoles={['admin']} />}>
         <Route path="/admin/dashboard" element={<AdminDashboardPage />} />
         <Route path="/admin/students" element={<StudentsModulePage />} />
+        <Route path="/admin/promotions" element={<YearlyPromotionPage />} />
         <Route path="/admin/alumni" element={<AdminAlumniPage />} />
         <Route path="/admin/student-history" element={<AdminStudentHistoryPage />} />
         <Route path="/admin/certificates" element={<AdminCertificatesPage />} />

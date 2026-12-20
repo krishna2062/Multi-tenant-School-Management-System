@@ -26,6 +26,7 @@ const settingsSchema = z.object({
   currencyCode: z.string().trim().min(2, 'Currency code is required'),
   dateCalendarMode: z.enum(['AD', 'BS']),
   activeSessionName: z.string().trim().min(2, 'Active session label is required'),
+  finalGrade: z.string().trim().optional(),
 });
 
 type SettingsValues = z.infer<typeof settingsSchema>;
@@ -58,6 +59,7 @@ export function SchoolSettingsPage() {
       currencyCode: schoolSettings.currencyCode,
       dateCalendarMode: schoolSettings.dateCalendarMode,
       activeSessionName: schoolSettings.activeSessionName,
+      finalGrade: schoolSettings.finalGrade ? String(schoolSettings.finalGrade) : '',
     },
   });
 
@@ -82,6 +84,7 @@ export function SchoolSettingsPage() {
       dateCalendarMode: schoolSettings.dateCalendarMode,
       activeSessionName: schoolSettings.activeSessionName,
       logoUrl: schoolSettings.logoUrl ?? null,
+      finalGrade: schoolSettings.finalGrade ?? null,
     });
     if (sig === lastSyncedRef.current) return;
     lastSyncedRef.current = sig;
@@ -102,13 +105,17 @@ export function SchoolSettingsPage() {
       currencyCode: schoolSettings.currencyCode,
       dateCalendarMode: schoolSettings.dateCalendarMode,
       activeSessionName: schoolSettings.activeSessionName,
+      finalGrade: schoolSettings.finalGrade ? String(schoolSettings.finalGrade) : '',
     });
   }, [schoolSettings, reset]);
 
   const onSave = async (values: SettingsValues) => {
     try {
+      const parsedFinalGrade =
+        values.finalGrade && values.finalGrade.trim() !== '' ? Number(values.finalGrade.trim()) : null;
       const updated = await schoolService.updateSchoolSettings({
         ...values,
+        finalGrade: parsedFinalGrade,
         logoUrl,
       });
       setLogoUrl(updated.logoUrl ?? null);
@@ -128,6 +135,7 @@ export function SchoolSettingsPage() {
         currencyCode: updated.currencyCode,
         dateCalendarMode: updated.dateCalendarMode,
         activeSessionName: updated.activeSessionName,
+        finalGrade: updated.finalGrade ? String(updated.finalGrade) : '',
       });
       updateLocalSchoolSettings(updated);
       pushToast({
@@ -239,6 +247,13 @@ export function SchoolSettingsPage() {
             ]}
             registration={register('dateCalendarMode')}
             error={errors.dateCalendarMode}
+          />
+          <FormField
+            id="finalGrade"
+            label="Final Graduation Grade (Optional)"
+            placeholder="e.g. 10 or 12 (leave blank for highest class)"
+            registration={register('finalGrade')}
+            error={errors.finalGrade}
           />
         </div>
 

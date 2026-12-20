@@ -2,6 +2,7 @@ import { Link, useLocation } from 'react-router-dom';
 import {
   AlertCircle,
   Archive,
+  ArrowUpRight,
   Award,
   Banknote,
   BarChart3,
@@ -45,6 +46,7 @@ const ICON_MAP: Record<string, ComponentType<{ className?: string }>> = {
   LayoutDashboard,
   GraduationCap,
   Archive,
+  ArrowUpRight,
   History,
   FileBadge,
   FolderKanban,

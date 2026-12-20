@@ -28,6 +28,7 @@ const ROUTER_PREFIX: Record<string, string> = {
   hrRouter: '/api/v1/hr',
   noticesRouter: '/api/v1/notices',
   alumniRouter: '/api/v1/alumni',
+  enrollmentsRouter: '/api/v1/enrollments',
 };
 
 function discoverAllRoutes(): RouteSpec[] {
@@ -138,11 +139,11 @@ describe('Live API Security Headers & Error Handling', () => {
   });
 });
 
-describe('Complete Discovered API Route Unauthenticated Gate (All 162 Handlers)', () => {
+describe('Complete Discovered API Route Unauthenticated Gate (All 173 Handlers)', () => {
   const routes = discoverAllRoutes();
 
-  it('discovers all 162 backend route handlers', () => {
-    assert.equal(routes.length, 162, `Expected 162 routes, found ${routes.length}`);
+  it('discovers all 173 backend route handlers', () => {
+    assert.equal(routes.length, 173, `Expected 173 routes, found ${routes.length}`);
   });
 
   it('blocks every protected route when unauthenticated (401)', async () => {

@@ -1154,3 +1154,177 @@ export interface AlumniStatsDto {
     discontinued: number;
   }>;
 }
+
+export type PromotionOutcome = 'Promoted' | 'Retained' | 'Transferred' | 'Discontinued' | 'Graduated';
+export type EnrollmentStatus = 'Active' | 'Completed' | 'Retained' | 'Transferred' | 'Discontinued' | 'Graduated';
+
+export interface AcademicSessionOverviewDto {
+  id: string;
+  name: string;
+  startDate: string;
+  endDate: string;
+  isCurrent: boolean;
+  enrollmentCount: number;
+  pendingPromotionCount: number;
+}
+
+export interface StudentEnrollmentDto {
+  id: string;
+  studentId: string;
+  admissionNo: string;
+  registrationNo: string | null;
+  studentName: string;
+  photoUrl: string | null;
+  studentStatus: string;
+  admissionYear: number | null;
+  academicSessionId: string;
+  academicYear: string;
+  classRoomId: string;
+  className: string;
+  numericGrade: number;
+  sectionId: string;
+  sectionName: string;
+  rollNo: string;
+  enrollmentStatus: EnrollmentStatus;
+  promotionStatus: string;
+  enrollmentDate: string;
+  previousClassName: string | null;
+  previousSectionName: string | null;
+  isCurrent: boolean;
+  isLocked: boolean;
+  decisionRemarks: string | null;
+  decidedAt: string | null;
+  latestExamStatus: 'Pass' | 'Fail' | 'None';
+  latestExamPercentage: number | null;
+  latestExamGrade: string | null;
+}
+
+export interface PromotionSummaryDto {
+  academicSessionId: string | null;
+  academicYear: string | null;
+  previousAcademicYear: string | null;
+  finalGrade: number;
+  totals: {
+    currentYearTotal: number;
+    previousYearTotal: number;
+    promoted: number;
+    retained: number;
+    transferred: number;
+    discontinued: number;
+    graduated: number;
+    pending: number;
+  };
+  byClass: Array<{
+    classRoomId: string;
+    className: string;
+    numericGrade: number;
+    total: number;
+    promoted: number;
+    retained: number;
+    transferred: number;
+    discontinued: number;
+    graduated: number;
+    pending: number;
+  }>;
+}
+
+export interface PromotionDecisionInputDto {
+  enrollmentId: string;
+  outcome: PromotionOutcome;
+  targetClassRoomId?: string | null;
+  targetSectionId?: string | null;
+  targetRollNo?: string | null;
+  remarks?: string | null;
+  overrideFailedGuard?: boolean;
+  transferToSchool?: string | null;
+  transferCertificateNo?: string | null;
+  leavingReason?: string | null;
+}
+
+export interface PromotionPreviewItemDto {
+  enrollmentId: string;
+  studentId: string;
+  admissionNo: string;
+  studentName: string;
+  photoUrl: string | null;
+  currentClassName: string;
+  currentSectionName: string;
+  currentGrade: number;
+  currentRollNo: string;
+  outcome: PromotionOutcome;
+  targetClassRoomId: string | null;
+  targetClassName: string | null;
+  targetSectionId: string | null;
+  targetSectionName: string | null;
+  targetGrade: number | null;
+  targetRollNo: string | null;
+  latestExamStatus: 'Pass' | 'Fail' | 'None';
+  latestExamPercentage: number | null;
+  latestExamGrade: string | null;
+  createsNewEnrollment: boolean;
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface PromotionPreviewResponseDto {
+  finalGrade: number;
+  items: PromotionPreviewItemDto[];
+  hasBlockingErrors: boolean;
+  summary: {
+    total: number;
+    valid: number;
+    blocked: number;
+    promoted: number;
+    retained: number;
+    transferred: number;
+    discontinued: number;
+    graduated: number;
+  };
+}
+
+export interface PromotionOperationDto {
+  id: string;
+  studentId: string;
+  admissionNo: string;
+  studentName: string;
+  fromAcademicYear: string | null;
+  toAcademicYear: string | null;
+  fromEnrollmentId: string | null;
+  toEnrollmentId: string | null;
+  actionType: 'Promote' | 'Retain' | 'Transfer' | 'Discontinue' | 'Graduate' | 'Correction';
+  reason: string | null;
+  beforeSnapshot: Record<string, unknown> | null;
+  afterSnapshot: Record<string, unknown> | null;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface StudentEnrollmentTimelineDto {
+  student: {
+    id: string;
+    admissionNo: string;
+    registrationNo: string | null;
+    fullName: string;
+    status: string;
+    admissionDate: string | null;
+    admissionClassName: string | null;
+  };
+  enrollments: Array<{
+    id: string;
+    academicSessionId: string;
+    academicYear: string;
+    className: string;
+    sectionName: string;
+    rollNo: string;
+    enrollmentStatus: string;
+    promotionStatus: string;
+    enrollmentDate: string;
+    previousClassName: string | null;
+    previousSectionName: string | null;
+    isCurrent: boolean;
+    isLocked: boolean;
+    decisionRemarks: string | null;
+    decidedAt: string | null;
+  }>;
+}

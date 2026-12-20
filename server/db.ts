@@ -113,6 +113,7 @@ export async function bootstrapDatabase(): Promise<void> {
     `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "ResultFormat" text NOT NULL DEFAULT 'standard'`,
     `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "ResultHeaderNote" text NULL`,
     `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "PrincipalName" text NULL`,
+    `ALTER TABLE school_tenants ADD COLUMN IF NOT EXISTS "FinalGrade" integer NULL`,
     `ALTER TABLE app_users ADD COLUMN IF NOT EXISTS "PhotoUrl" text NULL`,
     `ALTER TABLE students ADD COLUMN IF NOT EXISTS "PhotoUrl" text NULL`,
     `ALTER TABLE parents ADD COLUMN IF NOT EXISTS "PhotoUrl" text NULL`,
@@ -388,11 +389,124 @@ export async function bootstrapDatabase(): Promise<void> {
     `CREATE INDEX IF NOT EXISTS "IX_student_lifecycle_events_SchoolId_Student" ON student_lifecycle_events("SchoolId", "StudentId", "CreatedAtUtc")`,
     `CREATE INDEX IF NOT EXISTS "IX_student_certificates_SchoolId_Student" ON student_certificates("SchoolId", "StudentId", "CreatedAtUtc")`,
     `CREATE INDEX IF NOT EXISTS "IX_student_certificates_SchoolId_DocType" ON student_certificates("SchoolId", "DocumentType", "IssueDate")`,
+    // --- Yearly Student Promotion & Academic Enrollment Management (non-destructive) ---
+    `CREATE TABLE IF NOT EXISTS student_enrollments (
+      "Id" uuid PRIMARY KEY,
+      "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
+      "StudentId" uuid NOT NULL REFERENCES students("Id") ON DELETE CASCADE,
+      "AcademicSessionId" uuid NOT NULL REFERENCES academic_sessions("Id") ON DELETE RESTRICT,
+      "ClassRoomId" uuid NOT NULL REFERENCES class_rooms("Id") ON DELETE RESTRICT,
+      "SectionId" uuid NOT NULL REFERENCES sections("Id") ON DELETE RESTRICT,
+      "RollNo" text NOT NULL DEFAULT '',
+      "EnrollmentStatus" varchar(32) NOT NULL DEFAULT 'Active',
+      "PromotionStatus" varchar(32) NOT NULL DEFAULT 'Enrolled',
+      "EnrollmentDate" date NOT NULL,
+      "PreviousEnrollmentId" uuid NULL REFERENCES student_enrollments("Id") ON DELETE SET NULL,
+      "PreviousClassRoomId" uuid NULL REFERENCES class_rooms("Id") ON DELETE SET NULL,
+      "PreviousClassName" text NULL,
+      "PreviousSectionId" uuid NULL REFERENCES sections("Id") ON DELETE SET NULL,
+      "PreviousSectionName" text NULL,
+      "IsCurrent" boolean NOT NULL DEFAULT true,
+      "IsLocked" boolean NOT NULL DEFAULT false,
+      "DecisionRemarks" text NULL,
+      "DecidedByUserId" uuid NULL,
+      "DecidedAtUtc" timestamptz NULL,
+      "IdempotencyKey" varchar(96) NULL,
+      "CreatedAtUtc" timestamptz NOT NULL DEFAULT now(),
+      "UpdatedAtUtc" timestamptz NULL,
+      UNIQUE("SchoolId", "StudentId", "AcademicSessionId")
+    )`,
+    `CREATE TABLE IF NOT EXISTS promotion_operations (
+      "Id" uuid PRIMARY KEY,
+      "SchoolId" uuid NOT NULL REFERENCES school_tenants("Id") ON DELETE CASCADE,
+      "StudentId" uuid NOT NULL REFERENCES students("Id") ON DELETE CASCADE,
+      "FromSessionId" uuid NULL REFERENCES academic_sessions("Id") ON DELETE SET NULL,
+      "ToSessionId" uuid NULL REFERENCES academic_sessions("Id") ON DELETE SET NULL,
+      "FromEnrollmentId" uuid NULL REFERENCES student_enrollments("Id") ON DELETE SET NULL,
+      "ToEnrollmentId" uuid NULL REFERENCES student_enrollments("Id") ON DELETE SET NULL,
+      "ActionType" varchar(32) NOT NULL,
+      "Reason" text NULL,
+      "IdempotencyKey" varchar(96) NULL,
+      "BeforeSnapshot" jsonb NULL,
+      "AfterSnapshot" jsonb NULL,
+      "ActorUserId" uuid NULL,
+      "ActorName" text NOT NULL,
+      "CreatedAtUtc" timestamptz NOT NULL DEFAULT now()
+    )`,
+    `ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS "AcademicSessionId" uuid NULL REFERENCES academic_sessions("Id") ON DELETE SET NULL`,
+    `ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS "EnrollmentId" uuid NULL REFERENCES student_enrollments("Id") ON DELETE SET NULL`,
+    `ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "AcademicSessionId" uuid NULL REFERENCES academic_sessions("Id") ON DELETE SET NULL`,
+    `ALTER TABLE exam_marks ADD COLUMN IF NOT EXISTS "EnrollmentId" uuid NULL REFERENCES student_enrollments("Id") ON DELETE SET NULL`,
+    `ALTER TABLE student_fee_invoices ADD COLUMN IF NOT EXISTS "AcademicSessionId" uuid NULL REFERENCES academic_sessions("Id") ON DELETE SET NULL`,
+    `ALTER TABLE student_fee_invoices ADD COLUMN IF NOT EXISTS "EnrollmentId" uuid NULL REFERENCES student_enrollments("Id") ON DELETE SET NULL`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS "UX_student_enrollments_SchoolId_IdempotencyKey" ON student_enrollments("SchoolId", "IdempotencyKey") WHERE "IdempotencyKey" IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS "IX_student_enrollments_School_Session_Class_Sec" ON student_enrollments("SchoolId", "AcademicSessionId", "ClassRoomId", "SectionId")`,
+    `CREATE INDEX IF NOT EXISTS "IX_student_enrollments_School_Student_Created" ON student_enrollments("SchoolId", "StudentId", "CreatedAtUtc")`,
+    `CREATE INDEX IF NOT EXISTS "IX_student_enrollments_School_PromotionStatus" ON student_enrollments("SchoolId", "PromotionStatus")`,
+    `CREATE INDEX IF NOT EXISTS "IX_promotion_operations_School_Created" ON promotion_operations("SchoolId", "CreatedAtUtc")`,
+    `CREATE INDEX IF NOT EXISTS "IX_promotion_operations_School_Student" ON promotion_operations("SchoolId", "StudentId", "CreatedAtUtc")`,
+    `CREATE INDEX IF NOT EXISTS "IX_promotion_operations_School_Sessions" ON promotion_operations("SchoolId", "FromSessionId", "ToSessionId")`,
+    `CREATE INDEX IF NOT EXISTS "IX_attendance_records_School_Session" ON attendance_records("SchoolId", "AcademicSessionId")`,
+    `CREATE INDEX IF NOT EXISTS "IX_exam_marks_School_Session" ON exam_marks("SchoolId", "AcademicSessionId")`,
+    `CREATE INDEX IF NOT EXISTS "IX_student_fee_invoices_School_Session" ON student_fee_invoices("SchoolId", "AcademicSessionId")`,
   ];
 
   for (const stmt of schemaStatements) {
     await query(stmt);
   }
+
+  // Safe, idempotent backfill: create initial enrollment rows for existing students in their school's active session.
+  await query(`
+    INSERT INTO student_enrollments (
+      "Id", "SchoolId", "StudentId", "AcademicSessionId", "ClassRoomId", "SectionId",
+      "RollNo", "EnrollmentStatus", "PromotionStatus", "EnrollmentDate",
+      "IsCurrent", "IsLocked", "CreatedAtUtc"
+    )
+    SELECT
+      gen_random_uuid(),
+      s."SchoolId",
+      s."Id",
+      sess."Id",
+      s."ClassRoomId",
+      s."SectionId",
+      COALESCE(s."RollNo", ''),
+      CASE
+        WHEN s."Status" = 'Active' THEN 'Active'
+        WHEN s."Status" IN ('Graduated', 'Passed Out', 'Completed Academic Level') THEN 'Graduated'
+        WHEN s."Status" = 'Transferred' THEN 'Transferred'
+        WHEN s."Status" IN ('Dropped Out', 'Discontinued') THEN 'Discontinued'
+        ELSE 'Completed'
+      END,
+      CASE
+        WHEN s."Status" = 'Active' THEN 'Enrolled'
+        WHEN s."Status" IN ('Graduated', 'Passed Out', 'Completed Academic Level') THEN 'Graduated'
+        WHEN s."Status" = 'Transferred' THEN 'Transferred'
+        WHEN s."Status" IN ('Dropped Out', 'Discontinued') THEN 'Discontinued'
+        ELSE 'Enrolled'
+      END,
+      COALESCE(s."AdmissionDate", s."CreatedAtUtc"::date),
+      (s."Status" = 'Active'),
+      (s."Status" <> 'Active'),
+      COALESCE(s."CreatedAtUtc", now())
+    FROM students s
+    JOIN academic_sessions sess
+      ON sess."SchoolId" = s."SchoolId" AND sess."IsCurrent" = true
+    ON CONFLICT ("SchoolId", "StudentId", "AcademicSessionId") DO NOTHING
+  `).catch((err) => {
+    // Fallback if pgcrypto gen_random_uuid() is unavailable in an older Postgres instance
+    console.warn('[Bootstrap] Enrollment backfill via SQL skipped:', err instanceof Error ? err.message : err);
+  });
+
+  // Safely associate existing exam marks missing AcademicSessionId with their parent examination's session.
+  await query(`
+    UPDATE exam_marks m
+       SET "AcademicSessionId" = ex."AcademicSessionId"
+      FROM exam_subjects es
+      JOIN examinations ex ON ex."Id" = es."ExaminationId"
+     WHERE m."ExamSubjectId" = es."Id"
+       AND m."AcademicSessionId" IS NULL
+       AND ex."AcademicSessionId" IS NOT NULL
+  `).catch(() => undefined);
 
   const now = new Date();
 

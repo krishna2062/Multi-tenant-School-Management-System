@@ -232,6 +232,7 @@ export const ROLE_NAVIGATION: Record<RoleCode, NavGroup[]> = {
       groupLabel: 'Student Management',
       items: [
         { id: 'admin-students', label: 'Active Students', path: '/admin/students', icon: 'GraduationCap' },
+        { id: 'admin-promotions', label: 'Yearly Promotion', path: '/admin/promotions', icon: 'ArrowUpRight' },
         { id: 'admin-alumni', label: 'Alumni & Former Students', path: '/admin/alumni', icon: 'Archive' },
         { id: 'admin-student-history', label: 'Student Academic History', path: '/admin/student-history', icon: 'History' },
         { id: 'admin-certificates', label: 'Certificates & Transcripts', path: '/admin/certificates', icon: 'FileBadge' },

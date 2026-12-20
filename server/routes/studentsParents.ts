@@ -62,12 +62,32 @@ studentsRouter.get(
       params.push(batchId);
       conditions.push(`s."BatchId" = $${params.length}`);
     }
+    const academicSessionId = String(req.query.academicSessionId ?? '').trim();
+    let enrollmentJoin = '';
+    let classExpr = 'c."Name"';
+    let sectionExpr = 'sec."Name"';
+    let rollExpr = 's."RollNo"';
+    if (academicSessionId) {
+      assertUuid(academicSessionId, 'academicSessionId');
+      params.push(academicSessionId);
+      enrollmentJoin = `JOIN student_enrollments enr ON enr."StudentId" = s."Id" AND enr."SchoolId" = s."SchoolId" AND enr."AcademicSessionId" = $${params.length}`;
+      classExpr = 'ec."Name"';
+      sectionExpr = 'esec."Name"';
+      rollExpr = 'enr."RollNo"';
+      // Replace class filter expression if present
+      for (let i = 0; i < conditions.length; i += 1) {
+        if (conditions[i].startsWith('c."Name" = ')) {
+          conditions[i] = conditions[i].replace('c."Name"', 'ec."Name"');
+        }
+      }
+    }
 
     const whereClause = `WHERE ${conditions.join(' AND ')}`;
     const countRow = await queryOne<{ count: string }>(
       `SELECT COUNT(*)::text AS count
          FROM students s
          JOIN class_rooms c ON c."Id" = s."ClassRoomId"
+         ${enrollmentJoin ? `${enrollmentJoin} JOIN class_rooms ec ON ec."Id" = enr."ClassRoomId"` : ''}
          ${whereClause}`,
       params,
     );
@@ -99,8 +119,8 @@ studentsRouter.get(
     }>(
       `SELECT s."Id", s."UserId", u."Username" AS "PortalUsername", u."IsActive" AS "PortalIsActive",
               s."AdmissionNo", s."RegistrationNo", s."FirstName", s."LastName", s."Gender",
-              s."DateOfBirth", c."Name" AS "ClassName", sec."Name" AS "SectionName",
-              s."RollNo", s."GuardianName", s."GuardianPhone",
+              s."DateOfBirth", ${classExpr} AS "ClassName", ${sectionExpr} AS "SectionName",
+              ${rollExpr} AS "RollNo", s."GuardianName", s."GuardianPhone",
               COALESCE(NULLIF(s."PhotoUrl", ''), u."PhotoUrl") AS "PhotoUrl", s."Status",
               s."BatchId", b."Name" AS "BatchName",
               COALESCE(s."AdmissionBatchYear", b."AdmissionYear", EXTRACT(YEAR FROM COALESCE(s."AdmissionDate", s."CreatedAtUtc"::date))::int) AS "AdmissionBatchYear",
@@ -108,6 +128,7 @@ studentsRouter.get(
          FROM students s
          JOIN class_rooms c ON c."Id" = s."ClassRoomId"
          JOIN sections sec ON sec."Id" = s."SectionId"
+         ${enrollmentJoin ? `${enrollmentJoin} JOIN class_rooms ec ON ec."Id" = enr."ClassRoomId" JOIN sections esec ON esec."Id" = enr."SectionId"` : ''}
          LEFT JOIN student_batches b ON b."Id" = s."BatchId"
          LEFT JOIN app_users u ON u."Id" = s."UserId"
          ${whereClause}
@@ -344,6 +365,19 @@ studentsRouter.post(
         ],
         client,
       );
+
+      if (currentSess?.Id) {
+        await query(
+          `INSERT INTO student_enrollments (
+            "Id", "SchoolId", "StudentId", "AcademicSessionId", "ClassRoomId", "SectionId",
+            "RollNo", "EnrollmentStatus", "PromotionStatus", "EnrollmentDate",
+            "IsCurrent", "IsLocked", "CreatedAtUtc"
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,'Active','Enrolled',$8::date,true,false,$9)
+          ON CONFLICT ("SchoolId", "StudentId", "AcademicSessionId") DO NOTHING`,
+          [crypto.randomUUID(), schoolId, studentId, currentSess.Id, cls.Id, sec.Id, rollNo, admissionDate, now],
+          client,
+        );
+      }
 
       const pLogin = body.parentPortalLogin;
       if (pLogin?.username && String(pLogin.username).trim()) {

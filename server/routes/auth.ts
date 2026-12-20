@@ -16,6 +16,7 @@ import {
   hashRefreshToken,
   HttpError,
   invalidateUserAuthCache,
+  logEvent,
   mapUserProfile,
   requireAuth,
   revokeAllUserRefreshTokens,
@@ -95,8 +96,11 @@ function serializeRefreshCookie(
   return parts.join('; ');
 }
 
+const REFRESH_ROTATION_GRACE_MS = 30_000;
+
 function setRefreshCookie(req: Request, res: Response, rawToken: string, expiresAt: Date): void {
-  res.append('Set-Cookie', serializeRefreshCookie(req, rawToken, expiresAt));
+  const maxAgeSec = Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000));
+  res.append('Set-Cookie', serializeRefreshCookie(req, rawToken, expiresAt, maxAgeSec));
 }
 
 function clearRefreshCookie(req: Request, res: Response): void {
@@ -230,6 +234,11 @@ authRouter.post(
       ? req.cookies[REFRESH_COOKIE_NAME]
       : '';
     if (!rawToken) {
+      logEvent('warn', 'auth_refresh_cookie_missing', {
+        requestId: String(res.locals.requestId || ''),
+        hasOrigin: Boolean(req.headers.origin),
+        isHttps: isHttpsRequest(req),
+      });
       throw new HttpError(401, 'Refresh token is missing.', 'REFRESH_MISSING');
     }
 
@@ -239,9 +248,10 @@ authRouter.post(
       UserId: string;
       ExpiresAtUtc: Date;
       RevokedAtUtc: Date | null;
+      ReplacedByTokenHash: string | null;
       CreatedAtUtc: Date;
     }>(
-      `SELECT "Id", "UserId", "ExpiresAtUtc", "RevokedAtUtc", "CreatedAtUtc"
+      `SELECT "Id", "UserId", "ExpiresAtUtc", "RevokedAtUtc", "ReplacedByTokenHash", "CreatedAtUtc"
          FROM refresh_tokens
         WHERE "TokenHash" = $1
         LIMIT 1`,
@@ -251,6 +261,9 @@ authRouter.post(
     const now = new Date();
     if (!tokenRow) {
       clearRefreshCookie(req, res);
+      logEvent('warn', 'auth_refresh_token_unknown', {
+        requestId: String(res.locals.requestId || ''),
+      });
       throw new HttpError(
         401,
         'Session expired. Please sign in again.',
@@ -259,9 +272,53 @@ authRouter.post(
     }
 
     if (tokenRow.RevokedAtUtc !== null) {
-      // Reuse of a previously revoked token invalidates all active sessions for this user.
+      const revokedAgeMs = now.getTime() - new Date(tokenRow.RevokedAtUtc).getTime();
+      const withinRotationGrace =
+        Boolean(tokenRow.ReplacedByTokenHash) &&
+        revokedAgeMs >= 0 &&
+        revokedAgeMs <= REFRESH_ROTATION_GRACE_MS &&
+        new Date(tokenRow.ExpiresAtUtc).getTime() > now.getTime();
+
+      if (withinRotationGrace) {
+        const graceUser = await queryOne<DbUserJoinedRow>(
+          `${USER_PROFILE_SELECT}
+            WHERE u."Id" = $1
+            LIMIT 1`,
+          [tokenRow.UserId],
+        );
+        if (!graceUser) {
+          clearRefreshCookie(req, res);
+          throw new HttpError(401, 'Session user not found.', 'REFRESH_INVALID');
+        }
+        await ensureAccountCanSignIn(graceUser);
+        const roleKey = toRoleKey(graceUser.Role);
+        const { token: accessToken, expiresAt } = signAccessToken({
+          id: graceUser.Id,
+          username: graceUser.Username,
+          email: graceUser.Email,
+          fullName: graceUser.FullName,
+          role: roleKey,
+          schoolId: graceUser.SchoolId,
+          schoolCode: graceUser.SchoolCode,
+          schoolName: graceUser.SchoolName,
+        });
+        // Do NOT overwrite the newer refresh cookie already issued by the winning request.
+        res.json({
+          accessToken,
+          expiresAt,
+          user: mapUserProfile(graceUser),
+        });
+        return;
+      }
+
+      // Reuse outside the rotation grace window or after explicit logout/revocation invalidates all active sessions.
       await revokeAllUserRefreshTokens(tokenRow.UserId);
       clearRefreshCookie(req, res);
+      logEvent('warn', 'auth_refresh_reuse_detected', {
+        requestId: String(res.locals.requestId || ''),
+        wasRotated: Boolean(tokenRow.ReplacedByTokenHash),
+        revokedAgeMs,
+      });
       throw new HttpError(
         401,
         'Session invalidated for security. Please sign in again.',
@@ -310,12 +367,24 @@ authRouter.post(
         client,
       );
       if (!revoked) {
-        await revokeAllUserRefreshTokens(user.Id, client);
-        throw new HttpError(
-          401,
-          'Session invalidated for security. Please sign in again.',
-          'REFRESH_REUSE_DETECTED',
-        );
+        // Concurrent rotation won the race just milliseconds ago; return a fresh access token without destroying the winning session.
+        const roleKey = toRoleKey(user.Role);
+        const { token: accessToken, expiresAt } = signAccessToken({
+          id: user.Id,
+          username: user.Username,
+          email: user.Email,
+          fullName: user.FullName,
+          role: roleKey,
+          schoolId: user.SchoolId,
+          schoolCode: user.SchoolCode,
+          schoolName: user.SchoolName,
+        });
+        res.json({
+          accessToken,
+          expiresAt,
+          user: mapUserProfile(user),
+        });
+        return;
       }
       await query(
         `INSERT INTO refresh_tokens (
