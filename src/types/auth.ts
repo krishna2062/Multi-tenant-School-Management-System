@@ -57,7 +57,9 @@ export type PermissionCode =
   | 'payroll.manage'
   | 'notices.manage'
   | 'events.manage'
-  | 'reports.view';
+  | 'reports.view'
+  | 'alumni.manage'
+  | 'certificates.issue';
 
 export interface UserProfile {
   id: string;

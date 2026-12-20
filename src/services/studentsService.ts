@@ -14,6 +14,7 @@ export const studentsService = {
     search?: string;
     className?: string;
     status?: string;
+    batchId?: string;
   }): Promise<PaginatedResponse<StudentDto>> {
     const res = await axiosClient.get<PaginatedResponse<StudentDto>>('/students', { params });
     return res.data;
@@ -21,6 +22,12 @@ export const studentsService = {
 
   async createStudent(payload: {
     admissionNo: string;
+    registrationNo?: string | null;
+    admissionDate?: string | null;
+    batchId?: string | null;
+    admissionBatchYear?: number | null;
+    previousSchoolName?: string | null;
+    previousSchoolAddress?: string | null;
     firstName: string;
     lastName: string;
     gender: 'Male' | 'Female' | 'Other';
@@ -57,6 +64,12 @@ export const studentsService = {
     studentId: string,
     payload: {
       admissionNo: string;
+      registrationNo?: string | null;
+      admissionDate?: string | null;
+      batchId?: string | null;
+      admissionBatchYear?: number | null;
+      previousSchoolName?: string | null;
+      previousSchoolAddress?: string | null;
       firstName: string;
       lastName: string;
       gender: 'Male' | 'Female' | 'Other';
@@ -67,7 +80,7 @@ export const studentsService = {
       guardianName: string;
       guardianPhone: string;
       photoUrl?: string | null;
-      status: 'Active' | 'Transferred' | 'Graduated' | 'Archived';
+      status: StudentDto['status'];
     },
   ): Promise<StudentDto> {
     const res = await axiosClient.put<StudentDto>(`/students/${studentId}`, payload);
@@ -76,12 +89,14 @@ export const studentsService = {
 
   async updateStudentStatus(
     studentId: string,
-    status: 'Active' | 'Transferred' | 'Graduated' | 'Archived',
-  ): Promise<{ id: string; status: StudentDto['status'] }> {
-    const res = await axiosClient.patch<{ id: string; status: StudentDto['status'] }>(
-      `/students/${studentId}/status`,
-      { status },
-    );
+    status: StudentDto['status'],
+    disablePortalAccess?: boolean,
+  ): Promise<{ id: string; status: StudentDto['status']; portalAccessDisabled?: boolean }> {
+    const res = await axiosClient.patch<{
+      id: string;
+      status: StudentDto['status'];
+      portalAccessDisabled?: boolean;
+    }>(`/students/${studentId}/status`, { status, disablePortalAccess });
     return res.data;
   },
 

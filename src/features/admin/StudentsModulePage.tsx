@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Eye, IdCard, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Eye, History, IdCard, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { DataTable, type DataColumn } from '../../components/tables/DataTable';
 import { SearchBar } from '../../components/tables/SearchBar';
@@ -12,6 +12,8 @@ import { FormModal } from '../../components/common/FormModal';
 import { ToastContainer } from '../../components/common/ToastContainer';
 import { Avatar } from '../../components/common/Avatar';
 import { StudentProfileModal } from '../../components/common/StudentProfileModal';
+import { AlumniHistoricalProfileModal } from '../../components/common/AlumniHistoricalProfileModal';
+import { LifecycleTransitionModal } from '../../components/common/LifecycleTransitionModal';
 import { PrintableIdCardModal } from '../../components/print/PrintableIdCardModal';
 import { DatePickerField, FormField, SelectField } from '../../components/forms/FormFields';
 import { ImageUploadField } from '../../components/forms/ImageUploadField';
@@ -20,9 +22,20 @@ import { usePagination } from '../../hooks/usePagination';
 import { useToastState } from '../../hooks/useToast';
 import { schoolService } from '../../services/schoolService';
 import { studentsService } from '../../services/studentsService';
-import type { StudentDto } from '../../types/domain';
+import type { StudentDto, StudentLifecycleStatus } from '../../types/domain';
 import { useAuth } from '../auth/AuthContext';
 import { StudentAdmissionModal } from './StudentAdmissionModal';
+
+const LIFECYCLE_STATUS_OPTIONS: Array<{ value: StudentLifecycleStatus; label: string }> = [
+  { value: 'Active', label: 'Active' },
+  { value: 'Graduated', label: 'Graduated' },
+  { value: 'Passed Out', label: 'Passed Out' },
+  { value: 'Transferred', label: 'Transferred' },
+  { value: 'Dropped Out', label: 'Dropped Out' },
+  { value: 'Discontinued', label: 'Discontinued' },
+  { value: 'Completed Academic Level', label: 'Completed Academic Level' },
+  { value: 'Archived', label: 'Archived' },
+];
 
 const portalLoginSchema = z
   .object({
@@ -56,7 +69,16 @@ const editStudentSchema = z.object({
   rollNo: z.string().trim().min(1, 'Roll number is required'),
   guardianName: z.string().trim().min(2, 'Guardian name is required'),
   guardianPhone: z.string().trim().min(7, 'Valid phone number is required'),
-  status: z.enum(['Active', 'Transferred', 'Graduated', 'Archived']),
+  status: z.enum([
+    'Active',
+    'Graduated',
+    'Passed Out',
+    'Transferred',
+    'Dropped Out',
+    'Discontinued',
+    'Completed Academic Level',
+    'Archived',
+  ]),
 });
 
 type EditStudentValues = z.infer<typeof editStudentSchema>;
@@ -87,6 +109,11 @@ export function StudentsModulePage() {
   const [credentialTarget, setCredentialTarget] = useState<StudentDto | null>(null);
   const [editPhotoUrl, setEditPhotoUrl] = useState<string | null>(null);
   const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
+  const [historyStudentId, setHistoryStudentId] = useState<string | null>(null);
+  const [lifecycleState, setLifecycleState] = useState<{
+    student: StudentDto;
+    initialStatus?: StudentLifecycleStatus;
+  } | null>(null);
   const [idCardStudents, setIdCardStudents] = useState<StudentDto[]>([]);
 
   const editForm = useForm<EditStudentValues>({
@@ -161,6 +188,10 @@ export function StudentsModulePage() {
     nextStatus: StudentDto['status'],
   ) => {
     if (nextStatus === student.status) return;
+    if (nextStatus !== 'Active') {
+      setLifecycleState({ student, initialStatus: nextStatus });
+      return;
+    }
     try {
       await studentsService.updateStudentStatus(student.id, nextStatus);
       pushToast({
@@ -325,10 +356,11 @@ export function StudentsModulePage() {
             s.status === 'Active' ? 'text-emerald-700' : 'text-slate-600'
           }`}
         >
-          <option value="Active">Active</option>
-          <option value="Transferred">Transferred</option>
-          <option value="Graduated">Graduated</option>
-          <option value="Archived">Archived</option>
+          {LIFECYCLE_STATUS_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
         </select>
       ),
     },
@@ -344,6 +376,22 @@ export function StudentsModulePage() {
           >
             <Eye className="h-3 w-3" />
             Profile
+          </button>
+          <button
+            type="button"
+            onClick={() => setHistoryStudentId(s.id)}
+            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+          >
+            <History className="h-3 w-3" />
+            History
+          </button>
+          <button
+            type="button"
+            onClick={() => setLifecycleState({ student: s })}
+            className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Lifecycle
           </button>
           <button
             type="button"
@@ -369,14 +417,16 @@ export function StudentsModulePage() {
             <KeyRound className="h-3 w-3" />
             {s.hasPortalLogin ? 'Account' : 'Issue Login'}
           </button>
-          <button
-            type="button"
-            onClick={() => setDeleteTarget(s)}
-            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
-          >
-            <Trash2 className="h-3 w-3" />
-            Delete
-          </button>
+          {s.status === 'Active' && (
+            <button
+              type="button"
+              onClick={() => setDeleteTarget(s)}
+              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+            >
+              <Trash2 className="h-3 w-3" />
+              Delete
+            </button>
+          )}
         </div>
       ),
     },
@@ -429,12 +479,7 @@ export function StudentsModulePage() {
                 setStatusFilter(val);
                 resetPage();
               },
-              options: [
-                { value: 'Active', label: 'Active' },
-                { value: 'Transferred', label: 'Transferred' },
-                { value: 'Graduated', label: 'Graduated' },
-                { value: 'Archived', label: 'Archived' },
-              ],
+              options: LIFECYCLE_STATUS_OPTIONS,
             },
           ]}
           onReset={() => {
@@ -699,12 +744,7 @@ export function StudentsModulePage() {
               id="edit-status"
               label="Enrollment Status"
               required
-              options={[
-                { value: 'Active', label: 'Active' },
-                { value: 'Transferred', label: 'Transferred' },
-                { value: 'Graduated', label: 'Graduated' },
-                { value: 'Archived', label: 'Archived' },
-              ]}
+              options={LIFECYCLE_STATUS_OPTIONS}
               registration={editForm.register('status')}
               error={editForm.formState.errors.status}
             />
@@ -743,6 +783,47 @@ export function StudentsModulePage() {
         studentId={profileStudentId}
         open={Boolean(profileStudentId)}
         onClose={() => setProfileStudentId(null)}
+      />
+
+      <AlumniHistoricalProfileModal
+        studentId={historyStudentId}
+        open={Boolean(historyStudentId)}
+        onClose={() => setHistoryStudentId(null)}
+        onUpdated={() => void loadStudents()}
+      />
+
+      <LifecycleTransitionModal
+        open={Boolean(lifecycleState)}
+        onClose={() => setLifecycleState(null)}
+        initialStatus={lifecycleState?.initialStatus}
+        student={
+          lifecycleState
+            ? {
+                id: lifecycleState.student.id,
+                fullName: `${lifecycleState.student.firstName} ${lifecycleState.student.lastName}`,
+                admissionNo: lifecycleState.student.admissionNo,
+                registrationNo: lifecycleState.student.registrationNo,
+                status: lifecycleState.student.status,
+                className: lifecycleState.student.className,
+                sectionName: lifecycleState.student.sectionName,
+              }
+            : null
+        }
+        onSuccess={(r) => {
+          pushToast({
+            variant: 'success',
+            title: 'Lifecycle Updated',
+            description: `Student marked ${r.status}${r.portalAccessDisabled ? ' (portal login deactivated).' : '.'}`,
+          });
+          void loadStudents();
+        }}
+        onError={(msg) =>
+          pushToast({
+            variant: 'error',
+            title: 'Lifecycle Update Failed',
+            description: msg,
+          })
+        }
       />
 
       <PrintableIdCardModal

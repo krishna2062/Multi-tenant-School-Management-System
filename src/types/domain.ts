@@ -45,12 +45,24 @@ export interface SubjectDto {
   isActive: boolean;
 }
 
+export type StudentLifecycleStatus =
+  | 'Active'
+  | 'Graduated'
+  | 'Passed Out'
+  | 'Transferred'
+  | 'Dropped Out'
+  | 'Discontinued'
+  | 'Completed Academic Level'
+  | 'Archived';
+
 export interface StudentDto {
   id: string;
   userId?: string | null;
   portalUsername?: string | null;
   hasPortalLogin?: boolean;
+  portalIsActive?: boolean | null;
   admissionNo: string;
+  registrationNo?: string | null;
   firstName: string;
   lastName: string;
   gender: 'Male' | 'Female' | 'Other';
@@ -61,7 +73,11 @@ export interface StudentDto {
   guardianName: string;
   guardianPhone: string;
   photoUrl?: string | null;
-  status: 'Active' | 'Transferred' | 'Graduated' | 'Archived';
+  status: StudentLifecycleStatus;
+  batchId?: string | null;
+  batchName?: string | null;
+  admissionYear?: number | null;
+  admissionDate?: string | null;
 }
 
 export interface ParentDto {
@@ -733,4 +749,408 @@ export interface PlatformSettingsDto {
   minPasswordLength: number;
   requirePasswordChangeOnFirstLogin: boolean;
   maintenanceMode: boolean;
+}
+
+export type CertificateDocumentType =
+  | 'AcademicTranscript'
+  | 'ClassMarksheet'
+  | 'CharacterCertificate'
+  | 'TransferCertificate'
+  | 'ProvisionalCertificate'
+  | 'GraduationCertificate';
+
+export interface AlumniStudentDto {
+  id: string;
+  userId?: string | null;
+  portalUsername?: string | null;
+  hasPortalLogin: boolean;
+  portalIsActive: boolean | null;
+  admissionNo: string;
+  registrationNo: string | null;
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  gender: string;
+  dateOfBirth: string;
+  className: string;
+  sectionName: string;
+  lastClassName: string;
+  lastSectionName: string;
+  lastAcademicYear: string | null;
+  rollNo: string;
+  guardianName: string;
+  guardianPhone: string;
+  photoUrl: string | null;
+  status: StudentLifecycleStatus;
+  batchId: string | null;
+  batchName: string | null;
+  admissionYear: number | null;
+  admissionDate: string | null;
+  passedOutYear: number | null;
+  graduationYear: number | null;
+  leavingDate: string | null;
+  leavingReason: string | null;
+  transferToSchool: string | null;
+  transferCertificateNo: string | null;
+  finalResultSummary: string | null;
+}
+
+export interface StudentBatchDto {
+  id: string;
+  batchCode: string;
+  name: string;
+  admissionYear: number;
+  expectedGraduationYear: number | null;
+  description: string;
+  status: 'Active' | 'Completed' | 'Archived';
+  totalStudents: number;
+  activeStudents: number;
+  graduatedStudents: number;
+  transferredStudents: number;
+  discontinuedStudents: number;
+  createdAt?: string;
+}
+
+export interface BatchProgressionDto {
+  batch: {
+    id: string;
+    batchCode: string;
+    name: string;
+    admissionYear: number;
+    expectedGraduationYear: number | null;
+    status: string;
+  };
+  students: Array<{
+    id: string;
+    admissionNo: string;
+    registrationNo: string | null;
+    fullName: string;
+    photoUrl: string | null;
+    status: StudentLifecycleStatus;
+    currentClass: string;
+    lastClassName: string;
+    lastAcademicYear: string | null;
+    passedOutYear: number | null;
+    progression: Array<{
+      academicYear: string;
+      className: string;
+      sectionName: string | null;
+      enrollmentType: string;
+      grade: string | null;
+      resultStatus: string | null;
+    }>;
+  }>;
+}
+
+export interface AcademicHistoryRecordDto {
+  id: string;
+  studentId?: string;
+  admissionNo?: string;
+  registrationNo?: string | null;
+  studentName?: string;
+  studentStatus?: StudentLifecycleStatus;
+  photoUrl?: string | null;
+  academicSessionId?: string | null;
+  academicYear: string;
+  className: string;
+  sectionName: string | null;
+  rollNo: string | null;
+  enrollmentType: string;
+  totalMarksObtained: number | null;
+  totalMaxMarks: number | null;
+  percentage: number | null;
+  gpa: number | null;
+  grade: string | null;
+  resultStatus: string | null;
+  attendanceRate: number | null;
+  totalAttendanceDays?: number | null;
+  presentDays?: number | null;
+  subjectsSnapshot?: Array<{ code: string; name: string }>;
+  promotedToClass: string | null;
+  promotionDate: string | null;
+  previousSchoolName: string | null;
+  remarks: string | null;
+  isLocked: boolean;
+  createdAt: string;
+}
+
+export interface StudentLifecycleEventDto {
+  id: string;
+  fromStatus: string;
+  toStatus: string;
+  effectiveDate: string;
+  reason: string | null;
+  lastClassName: string | null;
+  lastSectionName: string | null;
+  lastAcademicYear: string | null;
+  passedOutYear: number | null;
+  graduationYear: number | null;
+  finalResultSummary: string | null;
+  transferToSchool: string | null;
+  transferAddress: string | null;
+  transferCertificateNo: string | null;
+  portalAccessDisabled: boolean;
+  remarks: string | null;
+  changedByName: string | null;
+  createdAt: string;
+}
+
+export interface CertificateSnapshotExamDto {
+  examinationId: string;
+  examinationName: string;
+  examType: string;
+  examDate: string;
+  academicYear: string | null;
+  className: string;
+  publishedAt: string | null;
+  totalMarks: number;
+  maxTotalMarks: number;
+  percentage: number;
+  grade: string;
+  gpa: number;
+  passStatus: 'Pass' | 'Fail';
+  subjects: Array<{
+    subjectId: string;
+    subjectCode: string;
+    subjectName: string;
+    maxMarks: number;
+    passMarks: number;
+    marksObtained: number;
+    isAbsent: boolean;
+    grade: string;
+    gpa: number;
+    status: 'Pass' | 'Fail' | 'Absent';
+    remarks: string | null;
+  }>;
+}
+
+export interface StudentCertificateDto {
+  id: string;
+  studentId: string;
+  admissionNo?: string;
+  registrationNo?: string | null;
+  studentName?: string;
+  studentStatus?: StudentLifecycleStatus;
+  photoUrl?: string | null;
+  documentType: CertificateDocumentType;
+  certificateNo: string;
+  academicYear: string | null;
+  className: string | null;
+  examinationId?: string | null;
+  issueDate: string;
+  issuedByName: string;
+  verificationStatus: 'Valid' | 'Superseded' | 'Revoked';
+  reissuedFromId: string | null;
+  reissueReason: string | null;
+  remarks: string | null;
+  createdAt: string;
+}
+
+export interface CertificateDetailDto extends StudentCertificateDto {
+  snapshot: {
+    school: {
+      schoolName: string;
+      address: string;
+      phone: string;
+      email: string;
+      logoUrl: string | null;
+      principalName: string | null;
+      panNo: string | null;
+      dateCalendarMode: 'AD' | 'BS';
+      resultHeaderNote: string | null;
+    };
+    student: {
+      id: string;
+      admissionNo: string;
+      registrationNo: string | null;
+      fullName: string;
+      gender: string;
+      dateOfBirth: string | null;
+      guardianName: string;
+      guardianPhone: string;
+      photoUrl: string | null;
+      status: string;
+      className: string;
+      sectionName: string;
+      rollNo: string;
+      academicYear: string | null;
+      admissionDate: string | null;
+      leavingDate: string | null;
+      leavingReason: string | null;
+      transferToSchool: string | null;
+      passedOutYear: number | null;
+      graduationYear: number | null;
+      finalResultSummary: string | null;
+    };
+    issueDate: string;
+    remarks: string | null;
+    exams: CertificateSnapshotExamDto[];
+  };
+}
+
+export interface AlumniHistoricalRecordDto {
+  student: {
+    id: string;
+    userId: string | null;
+    portalUsername: string | null;
+    portalEmail: string | null;
+    portalIsActive: boolean | null;
+    portalLastLoginAt: string | null;
+    admissionNo: string;
+    registrationNo: string | null;
+    firstName: string;
+    lastName: string;
+    fullName: string;
+    gender: string;
+    dateOfBirth: string;
+    className: string;
+    sectionName: string;
+    rollNo: string;
+    guardianName: string;
+    guardianPhone: string;
+    photoUrl: string | null;
+    status: StudentLifecycleStatus;
+    admissionDate: string | null;
+    admissionClassName: string | null;
+    admissionSessionName: string | null;
+    batchId: string | null;
+    batchName: string | null;
+    batchCode: string | null;
+    admissionYear: number | null;
+    lastClassName: string;
+    lastSectionName: string;
+    lastAcademicYear: string | null;
+    passedOutYear: number | null;
+    graduationYear: number | null;
+    leavingDate: string | null;
+    leavingReason: string | null;
+    transferToSchool: string | null;
+    transferCertificateNo: string | null;
+    previousSchoolName: string | null;
+    previousSchoolAddress: string | null;
+    finalResultSummary: string | null;
+    completionRemarks: string | null;
+    lifecycleUpdatedAt: string | null;
+    createdAt: string;
+  };
+  parents: Array<{
+    id: string;
+    fullName: string;
+    phone: string;
+    email: string;
+    occupation: string | null;
+    relationship: string;
+    isPrimary: boolean;
+    photoUrl: string | null;
+  }>;
+  academicHistory: AcademicHistoryRecordDto[];
+  examResults: CertificateSnapshotExamDto[];
+  attendance: {
+    totalDays: number;
+    presentCount: number;
+    absentCount: number;
+    lateCount: number;
+    excusedCount: number;
+    attendanceRate: number | null;
+    monthly: Array<{
+      month: string;
+      total: number;
+      present: number;
+      absent: number;
+      late: number;
+    }>;
+    recent: Array<{
+      id: string;
+      date: string;
+      status: string;
+      remarks: string | null;
+    }>;
+  };
+  finance: {
+    totalNet: number;
+    totalPaid: number;
+    totalDue: number;
+    status: string;
+    invoices: Array<{
+      id: string;
+      invoiceNo: string;
+      title: string;
+      dueDate: string;
+      grossAmount: number;
+      discountAmount: number;
+      netAmount: number;
+      paidAmount: number;
+      balanceAmount: number;
+      status: string;
+    }>;
+    payments: Array<{
+      id: string;
+      receiptNo: string;
+      invoiceNo: string;
+      amount: number;
+      paymentMethod: string;
+      paidAt: string;
+      collectedByName: string;
+      isReversed: boolean;
+      reversalReason: string | null;
+    }>;
+  };
+  certificates: StudentCertificateDto[];
+  lifecycleEvents: StudentLifecycleEventDto[];
+  auditLogs: Array<{
+    id: string;
+    actorUsername: string;
+    actorRole: string;
+    action: string;
+    targetType: string;
+    targetLabel: string;
+    ipAddress: string | null;
+    occurredAt: string;
+  }>;
+}
+
+export interface AlumniStatsDto {
+  counts: {
+    totalStudents: number;
+    active: number;
+    formerTotal: number;
+    graduated: number;
+    passedOut: number;
+    transferred: number;
+    droppedOut: number;
+    discontinued: number;
+    completedLevel: number;
+    archived: number;
+  };
+  certificates: {
+    totalIssued: number;
+    validCount: number;
+    reissuedCount: number;
+    byType: Array<{
+      documentType: CertificateDocumentType;
+      validCount: number;
+      supersededCount: number;
+      revokedCount: number;
+      total: number;
+    }>;
+  };
+  byBatch: Array<{
+    batchYear: number;
+    label: string;
+    total: number;
+    active: number;
+    graduated: number;
+    transferred: number;
+    discontinued: number;
+  }>;
+  passedOutByYear: Array<{
+    year: number;
+    count: number;
+  }>;
+  classCompletion: Array<{
+    className: string;
+    graduated: number;
+    transferred: number;
+    discontinued: number;
+  }>;
 }

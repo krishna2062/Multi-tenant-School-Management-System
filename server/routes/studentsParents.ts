@@ -9,11 +9,15 @@ import {
   type AuthenticatedRequest,
   hashPassword,
   HttpError,
+  invalidateUserAuthCache,
   requireAuth,
   requireRoles,
   requireSchoolId,
+  revokeAllUserRefreshTokens,
   validateImageDataUrl,
+  writeAuditLog,
 } from '../security.ts';
+import { STUDENT_LIFECYCLE_STATUSES } from './alumni.ts';
 
 function toDateStr(val: Date | string): string {
   if (val instanceof Date) return val.toISOString().slice(0, 10);
@@ -41,16 +45,22 @@ studentsRouter.get(
       params.push(`%${search}%`);
       const p = `$${params.length}`;
       conditions.push(
-        `(s."AdmissionNo" ILIKE ${p} OR s."FirstName" ILIKE ${p} OR s."LastName" ILIKE ${p} OR s."GuardianName" ILIKE ${p} OR s."RollNo" ILIKE ${p})`,
+        `(s."AdmissionNo" ILIKE ${p} OR COALESCE(s."RegistrationNo", '') ILIKE ${p} OR s."FirstName" ILIKE ${p} OR s."LastName" ILIKE ${p} OR s."GuardianName" ILIKE ${p} OR s."RollNo" ILIKE ${p})`,
       );
     }
     if (className) {
       params.push(className);
       conditions.push(`c."Name" = $${params.length}`);
     }
-    if (status && ['Active', 'Transferred', 'Graduated', 'Archived'].includes(status)) {
+    if (status && (STUDENT_LIFECYCLE_STATUSES as readonly string[]).includes(status)) {
       params.push(status);
       conditions.push(`s."Status" = $${params.length}`);
+    }
+    const batchId = String(req.query.batchId ?? '').trim();
+    if (batchId) {
+      assertUuid(batchId, 'batchId');
+      params.push(batchId);
+      conditions.push(`s."BatchId" = $${params.length}`);
     }
 
     const whereClause = `WHERE ${conditions.join(' AND ')}`;
@@ -67,7 +77,9 @@ studentsRouter.get(
       Id: string;
       UserId: string | null;
       PortalUsername: string | null;
+      PortalIsActive: boolean | null;
       AdmissionNo: string;
+      RegistrationNo: string | null;
       FirstName: string;
       LastName: string;
       Gender: string;
@@ -79,15 +91,24 @@ studentsRouter.get(
       GuardianPhone: string;
       PhotoUrl: string | null;
       Status: string;
+      BatchId: string | null;
+      BatchName: string | null;
+      AdmissionBatchYear: number | null;
+      AdmissionDate: Date | string | null;
+      CreatedAtUtc: Date;
     }>(
-      `SELECT s."Id", s."UserId", u."Username" AS "PortalUsername",
-              s."AdmissionNo", s."FirstName", s."LastName", s."Gender",
+      `SELECT s."Id", s."UserId", u."Username" AS "PortalUsername", u."IsActive" AS "PortalIsActive",
+              s."AdmissionNo", s."RegistrationNo", s."FirstName", s."LastName", s."Gender",
               s."DateOfBirth", c."Name" AS "ClassName", sec."Name" AS "SectionName",
               s."RollNo", s."GuardianName", s."GuardianPhone",
-              COALESCE(NULLIF(s."PhotoUrl", ''), u."PhotoUrl") AS "PhotoUrl", s."Status"
+              COALESCE(NULLIF(s."PhotoUrl", ''), u."PhotoUrl") AS "PhotoUrl", s."Status",
+              s."BatchId", b."Name" AS "BatchName",
+              COALESCE(s."AdmissionBatchYear", b."AdmissionYear", EXTRACT(YEAR FROM COALESCE(s."AdmissionDate", s."CreatedAtUtc"::date))::int) AS "AdmissionBatchYear",
+              s."AdmissionDate", s."CreatedAtUtc"
          FROM students s
          JOIN class_rooms c ON c."Id" = s."ClassRoomId"
          JOIN sections sec ON sec."Id" = s."SectionId"
+         LEFT JOIN student_batches b ON b."Id" = s."BatchId"
          LEFT JOIN app_users u ON u."Id" = s."UserId"
          ${whereClause}
          ORDER BY s."CreatedAtUtc" DESC
@@ -101,7 +122,9 @@ studentsRouter.get(
         userId: s.UserId,
         portalUsername: s.PortalUsername,
         hasPortalLogin: Boolean(s.UserId && s.PortalUsername),
+        portalIsActive: s.UserId ? Boolean(s.PortalIsActive) : null,
         admissionNo: s.AdmissionNo,
+        registrationNo: s.RegistrationNo ?? null,
         firstName: s.FirstName,
         lastName: s.LastName,
         gender: s.Gender,
@@ -113,6 +136,10 @@ studentsRouter.get(
         guardianPhone: s.GuardianPhone,
         photoUrl: s.PhotoUrl ?? null,
         status: s.Status,
+        batchId: s.BatchId ?? null,
+        batchName: s.BatchName ?? (s.AdmissionBatchYear ? `Batch ${s.AdmissionBatchYear}` : null),
+        admissionYear: s.AdmissionBatchYear ? Number(s.AdmissionBatchYear) : null,
+        admissionDate: s.AdmissionDate ? toDateStr(s.AdmissionDate) : toDateStr(s.CreatedAtUtc),
       })),
       totalCount,
       page,
@@ -234,12 +261,36 @@ studentsRouter.post(
         );
       }
 
+      const registrationNo = body.registrationNo ? String(body.registrationNo).trim() : null;
+      const admissionDate =
+        body.admissionDate && /^\d{4}-\d{2}-\d{2}$/.test(String(body.admissionDate))
+          ? String(body.admissionDate)
+          : now.toISOString().slice(0, 10);
+      const batchId = body.batchId ? assertUuid(String(body.batchId), 'batchId') : null;
+      const admissionBatchYear =
+        body.admissionBatchYear && Number.isInteger(Number(body.admissionBatchYear))
+          ? Number(body.admissionBatchYear)
+          : Number(admissionDate.slice(0, 4));
+      const previousSchoolName = body.previousSchoolName ? String(body.previousSchoolName).trim() : null;
+      const previousSchoolAddress = body.previousSchoolAddress
+        ? String(body.previousSchoolAddress).trim()
+        : null;
+      const currentSess = await queryOne<{ Id: string; Name: string }>(
+        'SELECT "Id", "Name" FROM academic_sessions WHERE "SchoolId" = $1 AND "IsCurrent" = true LIMIT 1',
+        [schoolId],
+        client,
+      );
+
       await query(
         `INSERT INTO students (
-          "Id", "SchoolId", "UserId", "ClassRoomId", "SectionId", "AdmissionNo",
+          "Id", "SchoolId", "UserId", "ClassRoomId", "SectionId", "AdmissionNo", "RegistrationNo",
           "FirstName", "LastName", "Gender", "DateOfBirth", "RollNo",
-          "GuardianName", "GuardianPhone", "PhotoUrl", "Status", "CreatedAtUtc"
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11,$12,$13,$14,'Active',$15)`,
+          "GuardianName", "GuardianPhone", "PhotoUrl", "Status",
+          "AdmissionDate", "AdmissionAcademicSessionId", "AdmissionClassName",
+          "BatchId", "AdmissionBatchYear", "LastClassName", "LastSectionName",
+          "LastAcademicSessionId", "LastAcademicYear",
+          "PreviousSchoolName", "PreviousSchoolAddress", "CreatedAtUtc"
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$12,$13,$14,$15,'Active',$16::date,$17,$18,$19,$20,$18,$21,$17,$22,$23,$24,$25)`,
         [
           studentId,
           schoolId,
@@ -247,6 +298,7 @@ studentsRouter.post(
           cls.Id,
           sec.Id,
           admissionNo,
+          registrationNo,
           firstName,
           lastName,
           gender,
@@ -255,6 +307,39 @@ studentsRouter.post(
           guardianName,
           guardianPhone,
           photoUrl,
+          admissionDate,
+          currentSess?.Id ?? null,
+          cls.Name,
+          batchId,
+          admissionBatchYear,
+          sec.Name,
+          currentSess?.Name ?? String(admissionBatchYear),
+          previousSchoolName,
+          previousSchoolAddress,
+          now,
+        ],
+        client,
+      );
+
+      await query(
+        `INSERT INTO student_academic_history (
+          "Id", "SchoolId", "StudentId", "AcademicSessionId", "AcademicYear",
+          "ClassRoomId", "ClassName", "SectionId", "SectionName", "RollNo",
+          "EnrollmentType", "PreviousSchoolName", "Remarks", "RecordedByUserId", "IsLocked", "CreatedAtUtc"
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'Admitted',$11,'Initial admission record',$12,false,$13)`,
+        [
+          crypto.randomUUID(),
+          schoolId,
+          studentId,
+          currentSess?.Id ?? null,
+          currentSess?.Name ?? String(admissionBatchYear),
+          cls.Id,
+          cls.Name,
+          sec.Id,
+          sec.Name,
+          rollNo,
+          previousSchoolName,
+          actor.userId,
           now,
         ],
         client,
@@ -421,7 +506,7 @@ studentsRouter.put(
     const rollNo = String(body.rollNo ?? '').trim();
     const guardianName = String(body.guardianName ?? '').trim();
     const guardianPhone = String(body.guardianPhone ?? '').trim();
-    const status = ['Active', 'Transferred', 'Graduated', 'Archived'].includes(
+    const status = (STUDENT_LIFECYCLE_STATUSES as readonly string[]).includes(
       String(body.status ?? ''),
     )
       ? String(body.status)
@@ -461,14 +546,41 @@ studentsRouter.put(
         );
       }
 
+      const hasRegNo = Object.prototype.hasOwnProperty.call(body, 'registrationNo');
+      const registrationNo = hasRegNo && body.registrationNo ? String(body.registrationNo).trim() : null;
+      const hasBatchId = Object.prototype.hasOwnProperty.call(body, 'batchId');
+      const batchId = hasBatchId && body.batchId ? assertUuid(String(body.batchId), 'batchId') : null;
+      const hasBatchYear = Object.prototype.hasOwnProperty.call(body, 'admissionBatchYear');
+      const admissionBatchYear =
+        hasBatchYear && Number.isInteger(Number(body.admissionBatchYear))
+          ? Number(body.admissionBatchYear)
+          : null;
+      const hasAdmDate = Object.prototype.hasOwnProperty.call(body, 'admissionDate');
+      const admissionDate =
+        hasAdmDate && body.admissionDate && /^\d{4}-\d{2}-\d{2}$/.test(String(body.admissionDate))
+          ? String(body.admissionDate)
+          : null;
+      const hasPrevSchool = Object.prototype.hasOwnProperty.call(body, 'previousSchoolName');
+      const previousSchoolName =
+        hasPrevSchool && body.previousSchoolName ? String(body.previousSchoolName).trim() : null;
+      const hasPrevAddr = Object.prototype.hasOwnProperty.call(body, 'previousSchoolAddress');
+      const previousSchoolAddress =
+        hasPrevAddr && body.previousSchoolAddress ? String(body.previousSchoolAddress).trim() : null;
+
       await query(
         `UPDATE students
             SET "AdmissionNo" = $1, "FirstName" = $2, "LastName" = $3, "Gender" = $4,
                 "DateOfBirth" = $5::date, "ClassRoomId" = $6, "SectionId" = $7, "RollNo" = $8,
                 "GuardianName" = $9, "GuardianPhone" = $10, "Status" = $11,
                 "PhotoUrl" = CASE WHEN $12 THEN $13 ELSE "PhotoUrl" END,
-                "UpdatedAtUtc" = $14
-          WHERE "Id" = $15 AND "SchoolId" = $16`,
+                "RegistrationNo" = CASE WHEN $14 THEN $15 ELSE "RegistrationNo" END,
+                "BatchId" = CASE WHEN $16 THEN $17 ELSE "BatchId" END,
+                "AdmissionBatchYear" = CASE WHEN $18 THEN $19 ELSE "AdmissionBatchYear" END,
+                "AdmissionDate" = CASE WHEN $20 THEN $21::date ELSE "AdmissionDate" END,
+                "PreviousSchoolName" = CASE WHEN $22 THEN $23 ELSE "PreviousSchoolName" END,
+                "PreviousSchoolAddress" = CASE WHEN $24 THEN $25 ELSE "PreviousSchoolAddress" END,
+                "UpdatedAtUtc" = $26
+          WHERE "Id" = $27 AND "SchoolId" = $28`,
         [
           admissionNo,
           firstName,
@@ -483,6 +595,18 @@ studentsRouter.put(
           status,
           hasPhotoField,
           photoUrl,
+          hasRegNo,
+          registrationNo,
+          hasBatchId,
+          batchId,
+          hasBatchYear,
+          admissionBatchYear,
+          hasAdmDate,
+          admissionDate,
+          hasPrevSchool,
+          previousSchoolName,
+          hasPrevAddr,
+          previousSchoolAddress,
           now,
           studentId,
           schoolId,
@@ -491,17 +615,23 @@ studentsRouter.put(
       );
 
       let portalUsername: string | null = null;
+      let shouldDeactivate = false;
       if (existing.UserId) {
+        shouldDeactivate = existing.Status === 'Active' && status !== 'Active';
         const linked = await queryOne<{ Username: string }>(
           `UPDATE app_users
               SET "FullName" = $1,
                   "PhotoUrl" = CASE WHEN $2 THEN $3 ELSE "PhotoUrl" END,
-                  "UpdatedAtUtc" = $4
-            WHERE "Id" = $5 AND "SchoolId" = $6
+                  "IsActive" = CASE WHEN $4 THEN false ELSE "IsActive" END,
+                  "UpdatedAtUtc" = $5
+            WHERE "Id" = $6 AND "SchoolId" = $7
             RETURNING "Username"`,
-          [`${firstName} ${lastName}`, hasPhotoField, photoUrl, now, existing.UserId, schoolId],
+          [`${firstName} ${lastName}`, hasPhotoField, photoUrl, shouldDeactivate, now, existing.UserId, schoolId],
           client,
         );
+        if (shouldDeactivate) {
+          await revokeAllUserRefreshTokens(existing.UserId, client);
+        }
         portalUsername = linked?.Username ?? null;
       }
 
@@ -516,8 +646,13 @@ studentsRouter.put(
         sectionName: sec.Name,
         portalUsername,
         photoUrl: saved?.PhotoUrl ?? null,
+        shouldDeactivate,
       };
     });
+
+    if (existing.UserId && result.shouldDeactivate) {
+      invalidateUserAuthCache(existing.UserId);
+    }
 
     res.json({
       id: studentId,
@@ -546,19 +681,125 @@ studentsRouter.patch(
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const schoolId = requireSchoolId(req);
     const studentId = assertUuid(req.params.studentId, 'studentId');
+    const actor = req.currentUser!;
     const status = String(req.body?.status ?? '').trim();
-    if (!['Active', 'Transferred', 'Graduated', 'Archived'].includes(status)) {
+    if (!(STUDENT_LIFECYCLE_STATUSES as readonly string[]).includes(status)) {
       throw new HttpError(400, 'Invalid student status.', 'VALIDATION_ERROR');
     }
 
-    const updated = await queryOne<{ Id: string }>(
-      'UPDATE students SET "Status" = $1, "UpdatedAtUtc" = $2 WHERE "Id" = $3 AND "SchoolId" = $4 RETURNING "Id"',
-      [status, new Date(), studentId, schoolId],
-    );
-    if (!updated) {
-      throw new HttpError(404, 'Student record not found.', 'NOT_FOUND');
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const disablePortal = status !== 'Active' && req.body?.disablePortalAccess !== false;
+
+    const outcome = await withTransaction(async (client) => {
+      const existing = await queryOne<{
+        Id: string;
+        UserId: string | null;
+        Status: string;
+        AdmissionNo: string;
+        FirstName: string;
+        LastName: string;
+        ClassName: string;
+        SectionName: string;
+        LastAcademicYear: string | null;
+      }>(
+        `SELECT s."Id", s."UserId", s."Status", s."AdmissionNo", s."FirstName", s."LastName",
+                c."Name" AS "ClassName", sec."Name" AS "SectionName", s."LastAcademicYear"
+           FROM students s
+           JOIN class_rooms c ON c."Id" = s."ClassRoomId"
+           JOIN sections sec ON sec."Id" = s."SectionId"
+          WHERE s."Id" = $1 AND s."SchoolId" = $2
+          FOR UPDATE OF s`,
+        [studentId, schoolId],
+        client,
+      );
+      if (!existing) {
+        throw new HttpError(404, 'Student record not found.', 'NOT_FOUND');
+      }
+
+      await query(
+        `UPDATE students
+            SET "Status" = $1,
+                "LastClassName" = COALESCE("LastClassName", $2),
+                "LastSectionName" = COALESCE("LastSectionName", $3),
+                "LeavingDate" = CASE WHEN $1 = 'Active' THEN NULL ELSE COALESCE("LeavingDate", $4::date) END,
+                "PassedOutYear" = CASE WHEN $1 IN ('Graduated', 'Passed Out', 'Completed Academic Level') THEN COALESCE("PassedOutYear", $5) ELSE "PassedOutYear" END,
+                "GraduationYear" = CASE WHEN $1 = 'Graduated' THEN COALESCE("GraduationYear", $5) ELSE "GraduationYear" END,
+                "LifecycleUpdatedAtUtc" = $6,
+                "LifecycleUpdatedByUserId" = $7,
+                "UpdatedAtUtc" = $6
+          WHERE "Id" = $8 AND "SchoolId" = $9`,
+        [
+          status,
+          existing.ClassName,
+          existing.SectionName,
+          todayStr,
+          Number(todayStr.slice(0, 4)),
+          now,
+          actor.userId,
+          studentId,
+          schoolId,
+        ],
+        client,
+      );
+
+      let portalDisabled = false;
+      if (existing.UserId && disablePortal) {
+        await query(
+          `UPDATE app_users SET "IsActive" = false, "UpdatedAtUtc" = $1 WHERE "Id" = $2 AND "SchoolId" = $3 AND "Role" = 'Student'`,
+          [now, existing.UserId, schoolId],
+          client,
+        );
+        await revokeAllUserRefreshTokens(existing.UserId, client);
+        portalDisabled = true;
+      }
+
+      await query(
+        `INSERT INTO student_lifecycle_events (
+          "Id", "SchoolId", "StudentId", "FromStatus", "ToStatus", "EffectiveDate",
+          "LastClassName", "LastSectionName", "LastAcademicYear", "PortalAccessDisabled",
+          "ChangedByUserId", "ChangedByName", "CreatedAtUtc"
+        ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10,$11,$12,$13)`,
+        [
+          crypto.randomUUID(),
+          schoolId,
+          studentId,
+          existing.Status,
+          status,
+          todayStr,
+          existing.ClassName,
+          existing.SectionName,
+          existing.LastAcademicYear,
+          portalDisabled,
+          actor.userId,
+          actor.username,
+          now,
+        ],
+        client,
+      );
+
+      await writeAuditLog(
+        {
+          actorUserId: actor.userId,
+          actorUsername: actor.username,
+          actorRole: actor.role,
+          action: `STUDENT_STATUS_${status.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`,
+          targetType: 'Student',
+          targetLabel: `${existing.FirstName} ${existing.LastName} (${existing.AdmissionNo}) [${existing.Status} -> ${status}]`,
+          schoolId,
+          ipAddress: actor.ipAddress,
+        },
+        client,
+      );
+
+      return { userId: existing.UserId, portalDisabled };
+    });
+
+    if (outcome.userId && outcome.portalDisabled) {
+      invalidateUserAuthCache(outcome.userId);
     }
-    res.json({ id: studentId, status });
+
+    res.json({ id: studentId, status, portalAccessDisabled: outcome.portalDisabled });
   }),
 );
 
@@ -678,12 +919,36 @@ studentsRouter.delete(
     const schoolId = requireSchoolId(req);
     const studentId = assertUuid(req.params.studentId, 'studentId');
 
-    const existing = await queryOne<{ Id: string; UserId: string | null }>(
-      'SELECT "Id", "UserId" FROM students WHERE "Id" = $1 AND "SchoolId" = $2',
+    const existing = await queryOne<{ Id: string; UserId: string | null; Status: string }>(
+      'SELECT "Id", "UserId", "Status" FROM students WHERE "Id" = $1 AND "SchoolId" = $2',
       [studentId, schoolId],
     );
     if (!existing) {
       throw new HttpError(404, 'Student record not found.', 'NOT_FOUND');
+    }
+
+    if (existing.Status !== 'Active') {
+      throw new HttpError(
+        409,
+        'Former or alumni student records cannot be permanently deleted. Historical records are retained permanently.',
+        'HISTORICAL_RECORD_PROTECTED',
+      );
+    }
+
+    const hasOfficialRecords = await queryOne<{ certCount: string; histCount: string }>(
+      `SELECT (SELECT COUNT(*) FROM student_certificates WHERE "SchoolId" = $1 AND "StudentId" = $2)::text AS "certCount",
+              (SELECT COUNT(*) FROM student_academic_history WHERE "SchoolId" = $1 AND "StudentId" = $2 AND "IsLocked" = true)::text AS "histCount"`,
+      [schoolId, studentId],
+    );
+    if (
+      Number(hasOfficialRecords?.certCount ?? 0) > 0 ||
+      Number(hasOfficialRecords?.histCount ?? 0) > 0
+    ) {
+      throw new HttpError(
+        409,
+        'This student has locked academic history or issued certificates. Update their lifecycle status (Graduated, Transferred, or Discontinued) instead of deleting.',
+        'HISTORICAL_RECORD_PROTECTED',
+      );
     }
 
     await withTransaction(async (client) => {

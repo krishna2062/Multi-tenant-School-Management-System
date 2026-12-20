@@ -96,6 +96,8 @@ export const ROLE_PERMISSIONS: Record<RoleKey, string[]> = {
     'notices.manage',
     'events.manage',
     'reports.view',
+    'alumni.manage',
+    'certificates.issue',
   ],
   teacher: [
     'classes.manage',

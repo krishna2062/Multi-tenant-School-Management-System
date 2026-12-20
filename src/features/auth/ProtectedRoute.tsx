@@ -6,6 +6,7 @@ import { saveLastRoute, savePendingReturnPath } from '../../lib/routeMemory';
 import { setAccessToken } from '../../lib/axiosClient';
 import { authService } from '../../services/authService';
 import type { RoleCode } from '../../types/auth';
+import { BrandLogoMark, BrandSplashScreen } from '../../components/common/BrandSplashScreen';
 import { useAuth } from './AuthContext';
 
 function ForcedPasswordChangeGate() {
@@ -186,7 +187,7 @@ function ForcedPasswordChangeGate() {
 }
 
 export function ProtectedRoute({ allowedRoles }: { allowedRoles: RoleCode[] }) {
-  const { user, isAuthenticated, isInitializing, sessionError, retrySessionRestore } = useAuth();
+  const { user, schoolSettings, cachedBrand, isAuthenticated, isInitializing, sessionError, retrySessionRestore } = useAuth();
   const location = useLocation();
   const fullPath = `${location.pathname}${location.search}${location.hash}`;
 
@@ -204,9 +205,11 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: RoleCode[] }) {
 
   if (isInitializing && !user) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f1f5f9] text-sm font-medium text-slate-600">
-        Restoring session...
-      </div>
+      <BrandSplashScreen
+        schoolName={cachedBrand?.schoolName || (schoolSettings.id !== 'default-school-settings' ? schoolSettings.schoolName : undefined)}
+        portalTitle={cachedBrand?.portalTitle || (schoolSettings.id !== 'default-school-settings' ? schoolSettings.portalTitle : undefined)}
+        logoUrl={cachedBrand?.logoUrl ?? schoolSettings.logoUrl}
+      />
     );
   }
 
@@ -214,6 +217,9 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: RoleCode[] }) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-[#f1f5f9] p-4">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xl sm:p-8">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[#0a3b54]">
+            <BrandLogoMark size={38} />
+          </div>
           <h1 className="text-base font-semibold text-slate-900">Connection Interrupted</h1>
           <p className="mt-2 text-xs leading-relaxed text-slate-600">{sessionError}</p>
           <p className="mt-2 text-[11px] text-slate-500">

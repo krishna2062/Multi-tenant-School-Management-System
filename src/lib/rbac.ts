@@ -120,6 +120,8 @@ export const ROLE_PERMISSIONS: Record<RoleCode, PermissionCode[]> = {
     'notices.manage',
     'events.manage',
     'reports.view',
+    'alumni.manage',
+    'certificates.issue',
   ],
   teacher: [
     'classes.manage',
@@ -227,9 +229,18 @@ export const ROLE_NAVIGATION: Record<RoleCode, NavGroup[]> = {
       ],
     },
     {
-      groupLabel: 'People & Admissions',
+      groupLabel: 'Student Management',
       items: [
-        { id: 'admin-students', label: 'Students', path: '/admin/students', icon: 'GraduationCap' },
+        { id: 'admin-students', label: 'Active Students', path: '/admin/students', icon: 'GraduationCap' },
+        { id: 'admin-alumni', label: 'Alumni & Former Students', path: '/admin/alumni', icon: 'Archive' },
+        { id: 'admin-student-history', label: 'Student Academic History', path: '/admin/student-history', icon: 'History' },
+        { id: 'admin-certificates', label: 'Certificates & Transcripts', path: '/admin/certificates', icon: 'FileBadge' },
+        { id: 'admin-batches', label: 'Batch Management', path: '/admin/batches', icon: 'FolderKanban' },
+      ],
+    },
+    {
+      groupLabel: 'People & Staff',
+      items: [
         { id: 'admin-parents', label: 'Parents', path: '/admin/parents', icon: 'Users' },
         { id: 'admin-teachers', label: 'Teachers', path: '/admin/teachers', icon: 'UserCheck' },
         { id: 'admin-hr', label: 'Staff & HR', path: '/admin/hr', icon: 'Briefcase' },

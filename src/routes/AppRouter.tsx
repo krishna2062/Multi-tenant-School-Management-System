@@ -4,6 +4,7 @@ import { ProtectedRoute } from '../features/auth/ProtectedRoute';
 import { useAuth } from '../features/auth/AuthContext';
 import { ROLE_PORTALS } from '../lib/rbac';
 import { getLastRoute } from '../lib/routeMemory';
+import { BrandSplashScreen } from '../components/common/BrandSplashScreen';
 import { ProfileSettingsPage } from '../features/shared/ProfileSettingsPage';
 import { SuperAdminDashboardPage } from '../features/superadmin/SuperAdminDashboardPage';
 import { SuperAdminSchoolsPage } from '../features/superadmin/SuperAdminSchoolsPage';
@@ -20,6 +21,12 @@ import { AcademicsModulePage } from '../features/admin/AcademicsModulePage';
 import { AdminLeavesPage } from '../features/admin/AdminLeavesPage';
 import { UsersRolesPage } from '../features/admin/UsersRolesPage';
 import { SchoolSettingsPage } from '../features/admin/SchoolSettingsPage';
+import {
+  AdminAlumniPage,
+  AdminBatchesPage,
+  AdminCertificatesPage,
+  AdminStudentHistoryPage,
+} from '../features/admin/AlumniManagementPages';
 import {
   AdminAttendancePage,
   AdminExamsPage,
@@ -99,12 +106,14 @@ import {
 } from '../features/exam/ExamSectionPages';
 
 function RootRedirect() {
-  const { isAuthenticated, isInitializing, user } = useAuth();
+  const { isAuthenticated, isInitializing, user, schoolSettings, cachedBrand } = useAuth();
   if (isInitializing && !user) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f1f5f9] text-sm font-medium text-slate-600">
-        Restoring session...
-      </div>
+      <BrandSplashScreen
+        schoolName={cachedBrand?.schoolName || (schoolSettings.id !== 'default-school-settings' ? schoolSettings.schoolName : undefined)}
+        portalTitle={cachedBrand?.portalTitle || (schoolSettings.id !== 'default-school-settings' ? schoolSettings.portalTitle : undefined)}
+        logoUrl={cachedBrand?.logoUrl ?? schoolSettings.logoUrl}
+      />
     );
   }
   if (!isAuthenticated || !user) {
@@ -140,6 +149,10 @@ export function AppRouter() {
       <Route element={<ProtectedRoute allowedRoles={['admin']} />}>
         <Route path="/admin/dashboard" element={<AdminDashboardPage />} />
         <Route path="/admin/students" element={<StudentsModulePage />} />
+        <Route path="/admin/alumni" element={<AdminAlumniPage />} />
+        <Route path="/admin/student-history" element={<AdminStudentHistoryPage />} />
+        <Route path="/admin/certificates" element={<AdminCertificatesPage />} />
+        <Route path="/admin/batches" element={<AdminBatchesPage />} />
         <Route path="/admin/parents" element={<AdminParentsPage />} />
         <Route path="/admin/teachers" element={<AdminTeachersPage />} />
         <Route path="/admin/hr" element={<AdminHrPage />} />

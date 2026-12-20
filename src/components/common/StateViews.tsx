@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import { AlertTriangle, Database, RefreshCw } from 'lucide-react';
 
+import { BrandLogoMark } from './BrandSplashScreen';
+
 export function LoadingState({
   rows = 4,
   label = 'Loading records...',
@@ -14,8 +16,13 @@ export function LoadingState({
       role="status"
       aria-live="polite"
     >
-      <p className="mb-4 text-xs font-medium text-slate-500">{label}</p>
-      <div className="space-y-3">
+      <div className="mb-4 flex items-center gap-2.5">
+        <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#0a3b54]">
+          <BrandLogoMark size={18} className="dad-splash-breathe" />
+        </div>
+        <p className="text-xs font-medium text-slate-600">{label}</p>
+      </div>
+      <div className="space-y-3 animate-pulse motion-reduce:animate-none">
         {Array.from({ length: rows }).map((_, idx) => (
           <div
             key={idx}

@@ -1,6 +1,7 @@
 import { Link, useLocation } from 'react-router-dom';
 import {
   AlertCircle,
+  Archive,
   Award,
   Banknote,
   BarChart3,
@@ -12,9 +13,12 @@ import {
   CalendarOff,
   ClipboardCheck,
   CreditCard,
+  FileBadge,
   FileSpreadsheet,
+  FolderKanban,
   FolderOpen,
   GraduationCap,
+  History,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -40,6 +44,10 @@ import { ROLE_NAVIGATION, ROLE_PORTALS } from '../../lib/rbac';
 const ICON_MAP: Record<string, ComponentType<{ className?: string }>> = {
   LayoutDashboard,
   GraduationCap,
+  Archive,
+  History,
+  FileBadge,
+  FolderKanban,
   Users,
   UserCheck,
   Briefcase,

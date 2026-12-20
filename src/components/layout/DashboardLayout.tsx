@@ -28,7 +28,7 @@ export function DashboardLayout({
   const activeRole = expectedRole ?? user.role;
 
   return (
-    <div className="flex min-h-screen bg-[#f1f5f9]">
+    <div className="dad-fade-in flex min-h-screen bg-[#f1f5f9]">
       <Sidebar
         role={activeRole}
         schoolSettings={schoolSettings}

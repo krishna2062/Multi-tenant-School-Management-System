@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { AlertTriangle, Eye, EyeOff, HelpCircle, Lock, User, X } from 'lucide-react';
 import { ROLE_PORTALS } from '../../lib/rbac';
 import { getLastRoute, isSafeRoleRoute, peekPendingReturnPath } from '../../lib/routeMemory';
+import { BrandLogoMark, BrandSplashScreen } from '../../components/common/BrandSplashScreen';
 import { useAuth } from './AuthContext';
 import classroomSlide from '../../assets/images/campus_slider_classroom_1797508768721.jpg';
 import administrationSlide from '../../assets/images/campus_slider_administration_1797508765170.jpg';
@@ -35,7 +36,7 @@ const SLIDES = [
 ];
 
 export function LoginPage() {
-  const { schoolSettings, login, user, isAuthenticated } = useAuth();
+  const { schoolSettings, cachedBrand, login, user, isAuthenticated, isInitializing } = useAuth();
   const location = useLocation();
   const fromPath =
     (location.state as { from?: string } | null)?.from ?? peekPendingReturnPath();
@@ -75,6 +76,16 @@ export function LoginPage() {
       setServerError(message);
     }
   };
+
+  if (isInitializing && !user) {
+    return (
+      <BrandSplashScreen
+        schoolName={cachedBrand?.schoolName || (schoolSettings.id !== 'default-school-settings' ? schoolSettings.schoolName : undefined)}
+        portalTitle={cachedBrand?.portalTitle || (schoolSettings.id !== 'default-school-settings' ? schoolSettings.portalTitle : undefined)}
+        logoUrl={cachedBrand?.logoUrl ?? schoolSettings.logoUrl}
+      />
+    );
+  }
 
   if (isAuthenticated && user) {
     const target = isSafeRoleRoute(fromPath, user.role)
@@ -117,28 +128,8 @@ export function LoginPage() {
                 />
               </div>
             ) : (
-              <div className="mx-auto mb-4 flex h-[72px] w-[72px] items-center justify-center rounded-full bg-[#0f4b6b] shadow-[0_8px_20px_-6px_rgba(0,0,0,0.3)] transition-transform duration-200">
-                <svg
-                  width="36"
-                  height="36"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
-                  className="text-[#7ab7f0]"
-                >
-                  <path
-                    d="M12 3L2 8.5L12 14L22 8.5L12 3Z"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d="M6 11V16.5C6 18.2 8.7 20 12 20C15.3 20 18 18.2 18 16.5V11"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                  />
-                </svg>
+              <div className="mx-auto mb-4 flex h-[76px] w-[76px] items-center justify-center rounded-full border border-white/15 bg-[#0f4b6b] shadow-[0_8px_20px_-6px_rgba(0,0,0,0.3)] transition-transform duration-200">
+                <BrandLogoMark size={48} />
               </div>
             )}
 
